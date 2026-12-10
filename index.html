@@ -152,9 +152,11 @@
   .panel-head .spacer{flex:1;}
 
   #accountHeader{display:flex;align-items:center;gap:12px;padding:13px 16px;background:var(--tg-blue);color:#fff;transition:padding .15s;}
-  #accountHeader .avatar{background:rgba(255,255,255,.2);width:46px;height:46px;font-size:18px;}
-  #accountHeader .a-name{font-size:16px;font-weight:700;}
+  #accountHeader{cursor:pointer;}
+  #accountHeader .avatar{background:rgba(255,255,255,.2);width:64px;height:64px;font-size:24px;border:2px solid rgba(255,255,255,.55);box-shadow:0 2px 8px rgba(0,0,0,.2);}
+  #accountHeader .a-name{font-size:17px;font-weight:700;}
   #accountHeader .a-sub{font-size:12px;opacity:.85;}
+  #accountHeader .edit-hint{font-size:11px;opacity:.85;margin-top:3px;}
 
   .panel-body{flex:1;overflow-y:auto;padding:8px 0 16px;}
   .section-title{padding:20px 16px 6px;font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--tg-sub);font-weight:600;}
@@ -271,6 +273,40 @@
   .viewer-btn{width:42px;height:42px;border-radius:50%;background:rgba(255,255,255,.12);color:#fff;display:flex;align-items:center;justify-content:center;}
   .viewer-btn svg{width:22px;height:22px;}
 
+  /* 观影模式（抖音式全屏上下滑） */
+  #cinema{position:fixed;inset:0;background:#000;z-index:300;display:none;overflow:hidden;touch-action:none;}
+  #cinema.open{display:block;}
+  #cinemaStage{position:absolute;inset:0;}
+  #cinemaStage .cv-item{position:absolute;inset:0;display:none;align-items:center;justify-content:center;}
+  #cinemaStage .cv-item.active{display:flex;}
+  #cinemaStage img,#cinemaStage video{max-width:100vw;max-height:100vh;width:100%;height:100%;object-fit:contain;}
+  #cinemaBar{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;justify-content:space-between;padding:12px 14px;z-index:7;pointer-events:none;}
+  #cinemaBar>*{pointer-events:auto;}
+  .cinema-btn{width:42px;height:42px;border-radius:50%;background:rgba(0,0,0,.4);color:#fff;display:flex;align-items:center;justify-content:center;}
+  .cinema-btn svg{width:22px;height:22px;}
+  #cinemaCount{color:#fff;font-size:15px;font-weight:600;background:rgba(0,0,0,.4);padding:8px 16px;border-radius:18px;font-variant-numeric:tabular-nums;}
+  #cinemaHint{position:absolute;left:0;right:0;bottom:18px;text-align:center;color:rgba(255,255,255,.75);font-size:12px;z-index:7;pointer-events:none;}
+  #cinemaLoading{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#fff;font-size:14px;z-index:6;}
+
+  /* 个人信息设置面板 */
+  #profilePanel{position:fixed;inset:0;background:var(--tg-bg);z-index:260;display:none;flex-direction:column;overflow-y:auto;}
+  #profilePanel.open{display:flex;}
+  #pfBanner{position:relative;height:180px;background:linear-gradient(135deg,var(--tg-blue),var(--tg-blue-shade));background-size:cover;background-position:center;flex:0 0 auto;display:flex;align-items:flex-start;justify-content:space-between;padding:12px;}
+  #pfBanner .pf-banner-edit{background:rgba(0,0,0,.4);color:#fff;border-radius:18px;padding:7px 12px;font-size:12px;}
+  #pfBody{padding:0 18px 30px;margin-top:-42px;position:relative;z-index:2;}
+  #pfAvatarWrap{width:96px;height:96px;border-radius:50%;border:4px solid var(--tg-bg);background:var(--tg-attach);overflow:hidden;position:relative;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.2);}
+  #pfAvatar{width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:34px;font-weight:600;}
+  #pfAvatarWrap .pf-cam{position:absolute;right:0;bottom:0;width:30px;height:30px;border-radius:50%;background:var(--tg-blue);color:#fff;display:flex;align-items:center;justify-content:center;border:2px solid var(--tg-bg);}
+  #pfAvatarWrap .pf-cam svg{width:16px;height:16px;}
+  #pfBody .pf-title{font-size:20px;font-weight:700;margin:14px 0 20px;}
+  .pf-field{margin-bottom:16px;}
+  .pf-field label{display:block;font-size:12px;color:var(--tg-sub);margin-bottom:6px;}
+  .pf-field input,.pf-field textarea{width:100%;border:1px solid var(--tg-border);background:var(--tg-panel);color:var(--tg-text);border-radius:10px;padding:11px 12px;font-size:15px;outline:none;font-family:inherit;}
+  .pf-field textarea{min-height:72px;resize:vertical;}
+  .pf-field input:focus,.pf-field textarea:focus{border-color:var(--tg-blue);}
+  #pfSave{width:100%;background:var(--tg-blue);color:#fff;border-radius:10px;padding:13px;font-size:16px;font-weight:600;margin-top:8px;}
+  #pfSave:disabled{opacity:.6;}
+
   /* 媒体浏览器（全部视频/图片） */
   #mediaBrowser{position:fixed;inset:0;background:var(--tg-bg);z-index:230;display:none;flex-direction:column;}
   #mediaBrowser.open{display:flex;}
@@ -328,6 +364,10 @@
   /* 对话日期分隔条（仿 Telegram：跨天插入“今天/昨天/日期”居中胶囊） */
   .date-sep{display:flex;justify-content:center;margin:16px 0 10px;}
   .date-sep span{background:var(--tg-panel-2);color:var(--tg-sub);font-size:12px;padding:4px 14px;border-radius:14px;box-shadow:var(--tg-shadow);}
+  .unread-sep{margin:14px 0 12px;}
+  .unread-sep span{background:var(--tg-blue);color:#fff;font-weight:600;padding:5px 16px;box-shadow:0 2px 8px rgba(51,144,236,.35);}
+  /* 主页对话右上角未读数字角标 */
+  .unread-badge{min-width:20px;height:20px;padding:0 5px;background:var(--tg-danger);color:#fff;border-radius:10px;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;line-height:1;}
 
   /* 媒体查看器进度遮罩 */
   #viewerProgress{position:relative;margin:14px auto 0;width:min(60vw,300px);height:6px;border-radius:3px;background:rgba(255,255,255,.25);overflow:hidden;z-index:5;display:none;}
@@ -403,7 +443,7 @@
   .hint-text{font-size:12px;color:var(--tg-sub);line-height:1.5;}
   /* 账号头部滚动时紧凑 */
   #accountHeader.compact{padding:8px 16px;}
-  #accountHeader.compact .avatar{width:38px;height:38px;font-size:15px;}
+  #accountHeader.compact .avatar{width:48px;height:48px;font-size:19px;}
   #accountHeader.compact .a-name{font-size:15px;}
   /* 错误报告列表 */
   .err-list{max-height:260px;overflow-y:auto;padding:2px 16px 10px;}
@@ -604,11 +644,12 @@
       </button>
       设置
     </div>
-    <div id="accountHeader">
+    <div id="accountHeader" title="点击编辑个人资料">
       <div class="avatar" id="accAvatar"></div>
       <div>
         <div class="a-name" id="accName">未登录</div>
         <div class="a-sub" id="accSub"></div>
+        <div class="edit-hint">✎ 点击编辑个人资料</div>
       </div>
     </div>
     <div class="panel-body">
@@ -663,6 +704,7 @@
         <select id="netdiskSelect"></select>
       </div>
       <div class="opt"><button id="btnEnterNetdisk" class="primary-btn">进入网盘</button></div>
+      <div class="opt"><button id="btnEnterCinema" class="primary-btn">▶ 观影模式</button></div>
       <div class="section-title">账号</div>
       <div class="opt"><button id="btnLogout" class="danger-btn">退出登录</button></div>
       <div id="buildTag"></div>
@@ -730,6 +772,21 @@
     <div id="viewerCap"></div>
   </div>
 
+  <!-- 观影模式（抖音式上下滑浏览图片/视频，全屏） -->
+  <div id="cinema">
+    <div id="cinemaStage"></div>
+    <div id="cinemaBar">
+      <button class="cinema-btn" id="cinemaClose" title="退出观影模式">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+      <div id="cinemaCount">0 / 0</div>
+      <button class="cinema-btn" id="cinemaMute" title="静音/取消静音">
+        <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="17" y1="9" x2="23" y2="15" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <div id="cinemaHint">上滑 / 下滑切换 · 点击暂停/播放</div>
+  </div>
+
   <!-- 媒体浏览器（全部视频/图片） -->
   <div id="mediaBrowser">
     <div class="panel-head">
@@ -754,6 +811,27 @@
         <button class="ec-cancel">取消</button>
         <button class="ec-ok">退出</button>
       </div>
+    </div>
+  </div>
+
+  <!-- 个人信息设置 -->
+  <div id="profilePanel">
+    <div id="pfBanner">
+      <button class="pf-banner-edit" id="pfBannerBtn">✎ 更换横幅</button>
+      <button class="pf-banner-edit" id="pfBack">关闭</button>
+      <input id="pfBannerInput" type="file" accept="image/*" hidden>
+    </div>
+    <div id="pfBody">
+      <div id="pfAvatarWrap" title="点击更换头像">
+        <div id="pfAvatar"></div>
+        <span class="pf-cam"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></span>
+      </div>
+      <input id="pfAvatarInput" type="file" accept="image/*" hidden>
+      <div class="pf-title">编辑个人资料</div>
+      <div class="pf-field"><label>名字</label><input id="pfFirst" placeholder="名字"></div>
+      <div class="pf-field"><label>姓氏</label><input id="pfLast" placeholder="姓氏（可留空）"></div>
+      <div class="pf-field"><label>简介</label><textarea id="pfAbout" placeholder="写点介绍…"></textarea></div>
+      <button id="pfSave">保存资料</button>
     </div>
   </div>
 
