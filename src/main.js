@@ -19,7 +19,7 @@ function sDel(k){ try{ window.localStorage.removeItem(k); }catch(e){} try{ docum
 // ===== 配置 =====
 // 版本标记：F12 控制台看这行日志即可确认部署是否更新（应与最新发布说明一致）
 const BUILD='v2026.10.29.4';
-console.log('[tg] build', BUILD, '· 观影模式独立选片源可更换+预取相邻流畅优化+蓝加载绿播放合并进度条可拖动 / 头像区蓝底压低突出圆头像');
+console.log('[tg] build', BUILD, '· 修复观影模式换源跳回首帧(等元数据就绪再seek续播)+更早开播 / 静音状态强化 / 精简观影界面 / 设置头像区随页滚动+分组灰线');
 // 配置三级回退：构建期环境变量(VITE_*) → 页面全局 window.__TG_CONFIG → localStorage/内存
 // 这样即便直接上传未带密钥的 dist，也能在登录卡片里填一次 API_ID/HASH/代理，免去反复重新打包
 function _readCfg(){
@@ -216,12 +216,12 @@ function _pumpDownloads(){
 // 表现为"整个视频下载完成后才会播放"。换源时消费方需恢复播放位置（见 playVideo / renderViewer）。
 const STREAM_HEAD=1.5*1024*1024;
 const STREAM_STEP=8*1024*1024;
-async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onError,holdLock=true,cacheKey=null}={}){
+async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onError,holdLock=true,cacheKey=null,headBytes=STREAM_HEAD}={}){
   // holdLock=false：观影模式预取相邻项时并行下载，不占用/不阻塞全局视频串行锁
   if(holdLock)streamHold=true;
   try{
     const iter=client.iterDownload({file:msg.media,requestSize:524288,msgData:[entity,msg.id]});
-    const chunks=[];let got=0;let nextSwap=STREAM_HEAD;let stale=false;
+    const chunks=[];let got=0;let nextSwap=headBytes;let stale=false;
     const info=mediaInfo(msg);const mime=(info&&info.mime)||'video/mp4';
     const total=info?info.size:0;
     for await(const chunk of iter){
@@ -1513,10 +1513,7 @@ const chkDark=document.getElementById('chkDark');
 if(chkDark)chkDark.onchange=()=>{sSet('tg_theme',chkDark.checked?'dark':'light');applyTheme();};
 const chkAutoOpen=document.getElementById('chkAutoOpen');
 if(chkAutoOpen){ chkAutoOpen.checked=(sGet('tg_autoopen')==='1'); chkAutoOpen.onchange=()=>sSet('tg_autoopen',chkAutoOpen.checked?'1':'0'); }
-// 设置面板：滚动时账号头部紧凑化（更贴合移动端）
-const accHeader=document.getElementById('accountHeader');
-const panelBody=document.querySelector('#settings .panel-body');
-if(accHeader&&panelBody)panelBody.addEventListener('scroll',()=>accHeader.classList.toggle('compact',panelBody.scrollTop>10));
+// 账号头部已移入 panel-body 内随内容滚动，无需固定/紧凑化
 document.querySelectorAll('.bg-swatch').forEach(s=>s.onclick=()=>{sSet('tg_chat_bg',JSON.stringify({type:'color',value:s.dataset.bg}));applyChatBg();});
 el.btnBgImage.onclick=()=>el.bgFileInput.click();
 el.bgFileInput.onchange=async(e)=>{const f=e.target.files[0];if(!f)return;const url=await new Promise(r=>{const fr=new FileReader();fr.onload=()=>r(fr.result);fr.readAsDataURL(f);});sSet('tg_chat_bg',JSON.stringify({type:'image',value:url}));applyChatBg();e.target.value='';};
@@ -1711,6 +1708,14 @@ function cinemaEntityFromSelect(){
 function cinemaKey(msg){return getMediaKey(cinemaEntityRef,msg,'full');}
 function cinemaFmt(s){if(!s||!isFinite(s))return '0:00';const m=Math.floor(s/60);const sec=Math.floor(s%60);return m+':'+String(sec).padStart(2,'0');}
 function cinemaDur(v){return (v&&v.duration&&isFinite(v.duration))?v.duration:0;}
+// 同步观影模式静音按钮状态：静音=红色+斜杠，有声=绿色+无斜杠
+function syncCinemaMute(){
+  const m=$('cinemaMute');if(!m)return;
+  const muted=m.dataset.muted!=='0';
+  m.classList.toggle('muted',muted);
+  m.classList.toggle('unmuted',!muted);
+  m.title=muted?'当前静音，点击开启声音':'当前有声，点击静音';
+}
 
 async function openCinema(){
   const ent=cinemaEntityFromSelect();
@@ -1768,19 +1773,26 @@ function pruneCinemaNodes(){
   }
 }
 // 应用源到持久 video，保持播放位置；complete=完整源时执行待跳转
+// 关键：设置新 src 后浏览器会重置 readyState，必须等新源的 loadedmetadata 触发后再 seek。
+// 旧实现用 v.readyState>=1 立即 seek，此时新源元数据/时长还没就绪，seek 失败被 catch 吞掉 →
+// 视频从 0 重播（每换一次源跳回一次首帧）。这里改为监听新源的 loadedmetadata 再恢复位置续播。
 function applyCinemaSrc(nd,url,complete){
-  if(!nd.video)return;
+  if(!nd.video||!url)return;
   const v=nd.video;const keep=v.currentTime||0;
   if(nd.url&&nd.url!==url){try{URL.revokeObjectURL(nd.url);}catch(e){}}
-  nd.url=url;v.src=url;
-  const go=()=>{
+  nd.url=url;
+  const restore=()=>{
+    let target=keep;
+    if(complete&&nd.seeking!=null){target=nd.seeking*cinemaDur(v);nd.seeking=null;}
     try{
-      if(complete&&nd.seeking!=null){v.currentTime=nd.seeking*cinemaDur(v);nd.seeking=null;}
-      else if(keep>0)v.currentTime=keep;
+      const dur=cinemaDur(v);
+      if(dur&&target>dur)target=Math.max(0,dur-0.1);   // 防越界
+      if(target>0.05)v.currentTime=target;             // 恢复原位置，不从头播
     }catch(e){}
-    if(nd.idx===cinemaIndex&&v.paused)v.play().catch(()=>{});
+    if(nd.idx===cinemaIndex)v.play().catch(()=>{});     // 仅当前项续播
   };
-  if(v.readyState>=1)go();else v.addEventListener('loadedmetadata',go,{once:true});
+  v.addEventListener('loadedmetadata',restore,{once:true});
+  v.src=url;   // src 赋值后浏览器异步解析元数据，loadedmetadata 触发时再 seek
 }
 // 加载某 idx 媒体：命中缓存即用；否则图片直下、视频边下边播；预取相邻项时并行不占用串行锁
 function cinemaLoad(idx,nd){
@@ -1808,6 +1820,7 @@ function cinemaLoad(idx,nd){
     streamVideo(msg,cinemaEntityRef,{
       holdLock:false,            // 当前项+相邻预取并行，不阻塞彼此
       cacheKey:key,
+      headBytes:512*1024,       // 512KB 到达即开播（比默认 1.5MB 更早，边下边播更明显）
       isStale:()=>!cinemaNodes.has(idx),
       onProgress:(p)=>{nd.loadRatio=p;if(idx===cinemaIndex)updateCinemaLoaded(p);},
       onPartial:(blob)=>{applyCinemaSrc(nd,URL.createObjectURL(blob),false);},
@@ -1885,9 +1898,8 @@ function cinemaMove(delta){
   const c=$('cinema');if(!c)return;
   $('cinemaClose').onclick=closeCinema;
   $('btnEnterCinema').onclick=()=>openCinema();
-  $('cinemaSwitch').onclick=()=>{closeCinema();el.settings.classList.add('open');const s=$('cinemaSelect');if(s)s.scrollIntoView({block:'center'});toast('已返回设置，可更换片源后重新进入');};
-  const mute=$('cinemaMute');mute.dataset.muted='1';
-  mute.onclick=()=>{const m=mute.dataset.muted!=='0';mute.dataset.muted=m?'0':'1';cinemaNodes.forEach(nd=>{if(nd.video)nd.video.muted=m;});mute.style.opacity=m?'1':'.6';};
+  const mute=$('cinemaMute');mute.dataset.muted='1';syncCinemaMute();
+  mute.onclick=()=>{const m=mute.dataset.muted!=='0';mute.dataset.muted=m?'0':'1';cinemaNodes.forEach(nd=>{if(nd.video)nd.video.muted=m;});syncCinemaMute();};
   $('cinemaStage').addEventListener('click',e=>{
     if(e.target.closest('#cinemaSeek'))return;
     const v=e.target.closest('.cv-item.active video');
