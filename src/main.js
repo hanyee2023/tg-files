@@ -18,8 +18,8 @@ function sDel(k){ try{ window.localStorage.removeItem(k); }catch(e){} try{ docum
 
 // ===== 配置 =====
 // 版本标记：F12 控制台看这行日志即可确认部署是否更新（应与最新发布说明一致）
-const BUILD='v2026.10.29.2';
-console.log('[tg] build', BUILD, '· 大视频上传修复(File直传,>20MB不再失败) + 上传/下载可取消 + 边下边播(头部1.5MB开播,每8MB无缝续源) + 播放按钮SVG统一 + 网盘下载走系统分享');
+const BUILD='v2026.10.29.3';
+console.log('[tg] build', BUILD, '· 主页未读角标 + 进对话定位未读起点(以下有N条未读) + 观影模式(抖音式上下滑) + 个人资料编辑(横幅/头像/名称)');
 // 配置三级回退：构建期环境变量(VITE_*) → 页面全局 window.__TG_CONFIG → localStorage/内存
 // 这样即便直接上传未带密钥的 dist，也能在登录卡片里填一次 API_ID/HASH/代理，免去反复重新打包
 function _readCfg(){
@@ -178,6 +178,9 @@ let netdiskView = 'list', currentNetdiskCat = 'all';
 let mediaBrowserView = 'list', currentMediaBrowserType = 'video';
 let oldestId = null, loadingOlder = false;
 let lastFocusVideo = null;      // 当前正在播放/加载的视频消息，用于集中带宽
+let pendingUnreadMark = null;   // 进入对话时待标记的已读锚点（{entity,maxId}），离开时统一 markAsRead
+let chatEnterUnread = 0;        // 进入当前对话前的未读数（用于定位未读起点）
+let cinemaList = [], cinemaIndex = 0, cinemaToken = 0;  // 观影模式：媒体列表 / 当前索引 / 防抖令牌
 
 // ===== 视频下载串行化（同一时间只下载一条视频，集中带宽给正在播放的那条）=====
 let _dlRunning = false;
@@ -719,7 +722,7 @@ async function runChatSearch(q){
 async function loadDialogs(){
   try{
     const dialogs=await client.getDialogs({limit:50});
-    currentDialogs=dialogs.map(d=>({entity:d.entity,name:chatName(d.entity),message:d.message,id:d.entity.id,date:d.message?.date}));
+    currentDialogs=dialogs.map(d=>({entity:d.entity,name:chatName(d.entity),message:d.message,id:d.entity.id,date:d.message?.date,unread:d.unreadCount||0}));
     renderDialogs(currentDialogs);
     fillNetdiskSelect();   // 仅填充设置里的网盘频道下拉；主页保持聊天模式，网盘只从「设置 → 进入网盘」进入
   }catch(e){toast('加载对话失败：'+e.message);}
@@ -736,6 +739,8 @@ function renderDialogs(list){
     meta.append(name,last);
     const right=document.createElement('div');right.className='right';
     const time=document.createElement('div');time.className='time';time.textContent=d.date?fmtTime(d.date).split(' ')[1]:'';right.appendChild(time);
+    // 未读角标：距上次离开至今的未读消息数（红色数字气泡，仿 Telegram 官方）
+    if(d.unread>0){const ub=document.createElement('div');ub.className='unread-badge';ub.textContent=d.unread>99?'99+':String(d.unread);right.appendChild(ub);}
     if(d.joined===false){const jb=document.createElement('button');jb.className='join-btn';jb.textContent='加入';jb.onclick=(ev)=>{ev.stopPropagation();joinChannel(d.entity);};right.appendChild(jb);}
     div.append(meta,right);
     div.onclick=()=>openChat(d.entity);
@@ -761,6 +766,9 @@ async function doSearch(){
 
 // ===== 打开聊天 =====
 async function openChat(entity){
+  // 读出本对话进入前的未读数（角标数字），定位未读起点用
+  const dlg=currentDialogs.find(d=>String(d.id)===String(entity.id));
+  chatEnterUnread=dlg?(dlg.unread||0):0;
   currentEntity=entity;currentMediaList=[];senderCache.clear();
   document.body.classList.add('chat-open');
   el.chatHeader.style.display='flex';el.composer.style.display='flex';
@@ -770,12 +778,27 @@ async function openChat(entity){
   el.messages.innerHTML='<div class="loading-spinner"></div>';
   await loadMessages();
   loadDetails(entity);
+  // 已进入并渲染完未读位置 → 标记已读并清掉主页角标（失败静默，不阻塞浏览）
+  markChatRead(entity);
   document.querySelectorAll('.dialog').forEach(d=>d.classList.toggle('active',String(d.dataset.id)===String(entity.id)));
 }
+// 标记对话已读并清掉主页角标：进入对话、离开对话时都调用，保证角标反映"距上次离开至今"。
+function markChatRead(ent){
+  if(!ent||!client)return;
+  const d=currentDialogs.find(x=>String(x.id)===String(ent.id));
+  if(d)d.unread=0;
+  const badge=el.dialogs.querySelector('.dialog[data-id="'+ent.id+'"] .unread-badge');
+  if(badge)badge.remove();
+  try{ Promise.resolve(client.markAsRead(ent)).catch(()=>{}); }catch(e){}
+}
+// 兼容旧调用：离开对话/回侧边栏时标记已读
+function flushReadState(){ if(currentEntity)markChatRead(currentEntity); }
 async function loadMessages(){
   // 单条消息渲染失败（个别异常消息/无权限）不应拖垮整页；逐条守卫
   const tryOnce=async()=>{
-    const msgs=await client.getMessages(currentEntity,{limit:40});
+    // 未读定位：至少加载「未读数+15」条，确保未读起点消息落在已加载范围内
+    const need=Math.max(40,Math.min(chatEnterUnread+15,400));
+    const msgs=await client.getMessages(currentEntity,{limit:need});
     el.messages.innerHTML='';currentMediaList=[];newMsgCount=0;refreshScrollBtn();
     let ok=0;
     for(const m of msgs.reverse()){
@@ -784,7 +807,12 @@ async function loadMessages(){
     }
     flushAlbum(false);
     oldestId=msgs.length?msgs[0].id:null;
-    el.messages.scrollTop=el.messages.scrollHeight;
+    // 定位策略：有未读→停在未读起点并插入"以下有N条未读"；无未读→停在最底部
+    if(chatEnterUnread>0&&locateUnreadStart(chatEnterUnread)){
+      refreshScrollBtn();   // 因不在底部，回到底部悬浮按钮出现
+    }else{
+      el.messages.scrollTop=el.messages.scrollHeight;
+    }
     return ok;
   };
   let lastErr=null;
@@ -802,6 +830,27 @@ async function loadMessages(){
   const detail=lastErr&&lastErr.message?lastErr.message:String(lastErr||'未知错误');
   el.messages.innerHTML='<div class="empty-hint">加载消息失败：'+detail+'<br><br>多为该频道接口瞬时错误或被限制（FLOOD_WAIT）。请稍后重试，或 F12 控制台查看 [tg] 日志。</div>';
   toast('加载消息失败：'+detail);
+}
+// 定位未读起点：最新 N 条视为未读，在其第一条上方插入"以下有 N 条未读消息"提示条，
+// 并把视图停在该提示条处（而非底部），用户可向上滑浏览这些未读。
+// 返回是否成功定位（成功则调用方不要强制滚到底部）。
+function locateUnreadStart(unreadN){
+  try{
+    const rows=[...el.messages.querySelectorAll('.row')];
+    if(!rows.length)return false;
+    const n=Math.min(unreadN,rows.length);
+    if(n<=0)return false;
+    const startRow=rows[rows.length-n];
+    // 若全部消息都是未读（n===rows.length），无需分隔条，停在顶部即可
+    const sep=document.createElement('div');
+    sep.className='date-sep unread-sep';
+    sep.innerHTML=`<span>以下有 ${unreadN} 条未读消息</span>`;
+    if(n<rows.length)el.messages.insertBefore(sep,startRow);
+    else el.messages.insertBefore(sep,rows[0]);
+    // 停在提示条位置（略微下移一点，让提示条可见在顶部）
+    requestAnimationFrame(()=>{ try{ el.messages.scrollTop=Math.max(0,sep.offsetTop-el.messages.offsetTop-4); }catch(e){} });
+    return true;
+  }catch(e){ console.warn('[tg] 未读定位失败，回退到底部：',e&&e.message?e.message:e); return false; }
 }
 // 向上滚动加载更早的历史消息
 async function loadOlder(){
@@ -1575,11 +1624,16 @@ el.netdiskFileInput.addEventListener('change',async(e)=>{
 // ===== 实时消息 =====
 async function onNewMessage(event){
   const msg=event.message;if(!msg||!msg.message&&!msg.media)return;
-  if(currentEntity&&msg.chat&&msg.chat.id===currentEntity.id){
+  const inThisChat=currentEntity&&msg.chat&&msg.chat.id===currentEntity.id;
+  if(inThisChat){
     const wasBottom=isAtBottom();
     await appendMessage(msg,false);flushAlbum(false);
     if(wasBottom)el.messages.scrollTop=el.messages.scrollHeight; else newMsgCount++;
     refreshScrollBtn();
+  }else{
+    // 收到其它对话的新消息 → 主页该对话未读角标 +1
+    const d=msg.chat&&currentDialogs.find(x=>String(x.id)===String(msg.chat.id));
+    if(d){d.unread=(d.unread||0)+1;const row=el.dialogs.querySelector('.dialog[data-id="'+msg.chat.id+'"]');if(row){let ub=row.querySelector('.unread-badge');if(!ub){ub=document.createElement('div');ub.className='unread-badge';const rt=row.querySelector('.right');const tm=rt&&rt.querySelector('.time');if(tm)rt.insertBefore(ub,tm);else if(rt)rt.appendChild(ub);}ub.textContent=d.unread>99?'99+':String(d.unread);}}
   }
   if(netdiskChannel&&msg.chat&&msg.chat.id===netdiskChannel.id){if(mediaInfo(msg)){netdiskMediaList.unshift(msg);renderNetdisk(el.netdiskTabs.querySelector('.sel').dataset.cat);}}
 }
@@ -1631,6 +1685,180 @@ function installSwipeGuard(){
     history.pushState({tgGuard:true},'',location.href);
   });
 }
+
+// ===== 观影模式：抖音式上下滑浏览某对话/频道的全部图片/视频（从新到旧）=====
+function cinemaEntity(){
+  let id=el.netdiskSelect.value||sGet('tg_netdisk');
+  return currentDialogs.find(d=>String(d.id)===id)?.entity||netdiskChannel||currentEntity;
+}
+async function openCinema(){
+  const ent=cinemaEntity();
+  if(!ent){toast('请先选择一个对话/频道作为观影来源');el.settings.classList.remove('open');return;}
+  el.settings.classList.remove('open');
+  const stage=$('cinemaStage');stage.innerHTML='<div id="cinemaLoading">正在提取媒体…</div>';
+  $('cinema').classList.add('open');
+  try{
+    // 拉全量消息，筛选图片/视频/GIF（复用网盘分页逻辑，上限 2000 条）
+    const all=[];let offsetId=0;
+    for(let g=0;g<20;g++){
+      const opts={limit:100};if(offsetId)opts.offsetId=offsetId;
+      const msgs=await client.getMessages(ent,opts);
+      if(!msgs||!msgs.length)break;
+      all.push(...msgs);
+      if(msgs.length<100)break;
+      offsetId=msgs[msgs.length-1].id;
+    }
+    cinemaList=all.filter(m=>{const i=mediaInfo(m);return i&&(i.type==='image'||i.type==='video'||i.type==='gif');}).sort((a,b)=>(b.date||0)-(a.date||0));
+    cinemaIndex=0;
+    stage.innerHTML='';
+    if(!cinemaList.length){stage.innerHTML='<div style="color:#fff;text-align:center;padding:40px;">该对话/频道暂无图片或视频</div>';return;}
+    // 预建三项（当前+上下）容器，切换时复用，保证流畅
+    [0,1,2].forEach(()=>{const d=document.createElement('div');d.className='cv-item';stage.appendChild(d);});
+    renderCinema();
+  }catch(e){stage.innerHTML='<div style="color:#fff;text-align:center;padding:40px;">加载失败：'+escapeHtml(e&&e.message||e)+'</div>';}
+}
+function closeCinema(){
+  cinemaToken++;
+  $('cinema').classList.remove('open');
+  $('cinemaStage').innerHTML='';
+  cinemaList=[];
+}
+// 渲染观影模式当前项；pos 相对当前：0=当前 -1=上一个 +1=下一个
+function fillCinemaItem(node,idx){
+  node.innerHTML='';node.className='cv-item'+(idx===cinemaIndex?' active':'');
+  if(idx<0||idx>=cinemaList.length)return;
+  const msg=cinemaList[idx];const info=mediaInfo(msg);const mime=(info&&info.mime)||'video/mp4';
+  const key=getMediaKey(cinemaEntity(),msg,'full');
+  const myToken=cinemaToken;   // 切换到其他项/退出后旧下载回调作废
+  if(info.type==='video'||info.type==='gif'){
+    const v=document.createElement('video');v.className='cv-video';v.playsInline=true;v.muted=($('cinemaMute').dataset.muted!=='0');v.loop=true;v.preload='auto';v.poster='';
+    node.appendChild(v);
+    const setSrc=(blob)=>{ if(myToken!==cinemaToken||idx!==cinemaIndex)return;const t=v.currentTime||0;v.src=URL.createObjectURL(blob);try{v.currentTime=t;}catch(e){} if(v.muted)v.play().catch(()=>{}); };
+    if(mediaCache.has(key)){ setSrc(mediaCache.get(key)); }
+    else if(idx===cinemaIndex){
+      streamVideo(msg,cinemaEntity(),{
+        isStale:()=>myToken!==cinemaToken||idx!==cinemaIndex,
+        onProgress:()=>{},
+        onPartial:setSrc,
+        onFull:(blob)=>{setSrc(blob);const u=v.src;if(u)mediaCache.set(key,u);}
+      });
+    }
+    node._video=v;
+  }else{
+    const img=document.createElement('img');img.alt='图片';img.loading='lazy';
+    node.appendChild(img);
+    if(mediaCache.has(key))img.src=mediaCache.get(key);
+    else if(idx===cinemaIndex){
+      client.downloadMedia(msg).then(buf=>{if(idx!==cinemaIndex||cinemaToken!==myToken)return;if(buf&&buf.length){const u=URL.createObjectURL(new Blob([buf],{type:mime}));mediaCache.set(key,u);img.src=u;}}).catch(()=>{img.alt='图片加载失败';});
+    }
+  }
+}
+function renderCinema(){
+  const stage=$('cinemaStage');const nodes=[...stage.querySelectorAll('.cv-item')];
+  if(!nodes.length)return;
+  const positions=[cinemaIndex-1,cinemaIndex,cinemaIndex+1];
+  // 节点轮流承载上/中/下三张，避免切换时重建 DOM
+  nodes.forEach((n,i)=>{fillCinemaItem(n,positions[i]);});
+  $('cinemaCount').textContent=(cinemaIndex+1)+' / '+cinemaList.length;
+  // 停掉非当前项的视频
+  nodes.forEach((n,i)=>{const v=n._video;if(v&&positions[i]!==cinemaIndex){try{v.pause();}catch(e){}}});
+}
+function cinemaMove(delta){
+  const ni=cinemaIndex+delta;
+  if(ni<0){toast('已经是第一张');return;}
+  if(ni>=cinemaList.length){toast('已经是最后一张');return;}
+  cinemaIndex=ni;cinemaToken++;renderCinema();
+}
+(function bindCinema(){
+  const c=$('cinema');if(!c)return;
+  $('cinemaClose').onclick=closeCinema;
+  $('btnEnterCinema').onclick=()=>openCinema();
+  const mute=$('cinemaMute');mute.dataset.muted='1';
+  mute.onclick=()=>{const m=mute.dataset.muted!=='0';mute.dataset.muted=m?'0':'1';const v=$('cinemaStage').querySelector('.cv-item.active video');if(v){v.muted=m;mute.style.opacity=m?'1':'.6';}};
+  // 点击当前项：暂停/播放视频
+  $('cinemaStage').addEventListener('click',e=>{const v=e.target.closest('.cv-item.active video');if(v){if(v.paused)v.play().catch(()=>{});else v.pause();}});
+  // 上下滑切换（纵向手势为主）
+  let sy=null;
+  c.addEventListener('touchstart',e=>{sy=e.touches[0].clientY;},{passive:true});
+  c.addEventListener('touchend',e=>{if(sy===null)return;const dy=e.changedTouches[0].clientY-sy;sy=null;if(Math.abs(dy)<40)return;if(dy<0)cinemaMove(1);else cinemaMove(-1);},{passive:true});
+  // 桌面滚轮/方向键
+  c.addEventListener('wheel',e=>{e.preventDefault();cinemaMove(e.deltaY>0?1:-1);},{passive:false});
+  document.addEventListener('keydown',e=>{if(!c.classList.contains('open'))return;if(e.key==='ArrowDown')cinemaMove(1);else if(e.key==='ArrowUp')cinemaMove(-1);else if(e.key==='Escape')closeCinema();});
+})();
+
+// ===== 个人信息设置 =====
+function openProfilePanel(){
+  if(!selfMe){toast('请先登录');return;}
+  const p=$('profilePanel');if(!p)return;
+  p.classList.add('open');
+  $('pfFirst').value=selfMe.firstName||'';
+  $('pfLast').value=selfMe.lastName||'';
+  // 头像
+  const av=$('pfAvatar');
+  if(client)loadAvatarInto(av,selfMe);else av.textContent=getInitials(chatName(selfMe));
+  // 横幅（本地保存的 dataURL）
+  try{const b=sGet('tg_profile_banner');if(b)$('pfBanner').style.backgroundImage='url("'+b+'")';else $('pfBanner').style.backgroundImage='';}catch(e){}
+  // 简介：尝试从服务端拉取
+  $('pfAbout').value=sGet('tg_profile_about')||'';
+  if(client){try{client.invoke(new Api.users.GetFullUser({id:'me'})).then(fu=>{
+    const about=fu&&fu.user&&fu.user.about;if(about){$('pfAbout').value=about;sSet('tg_profile_about',about);}
+  }).catch(()=>{});}catch(e){}}
+}
+function closeProfilePanel(){const p=$('profilePanel');if(p)p.classList.remove('open');}
+async function uploadFileToInput(file){
+  // 复用统一上传通道：读成二进制包成 CustomFile，拿到 InputFile 句柄
+  const buf=await file.arrayBuffer();
+  const cf=new CustomFile(file.name||'photo.jpg',buf.byteLength,'',new Uint8Array(buf));
+  return await client.uploadFile({file:cf});
+}
+(function bindProfile(){
+  const acc=document.getElementById('accountHeader');
+  if(acc)acc.addEventListener('click',openProfilePanel);
+  const back=$('pfBack');if(back)back.onclick=closeProfilePanel;
+  // 横幅：本地保存（仅本应用展示，不动 Telegram 账号）
+  const bannerInput=$('pfBannerInput');
+  if($('pfBannerBtn'))$('pfBannerBtn').onclick=(e)=>{e.stopPropagation();bannerInput.click();};
+  if(bannerInput)bannerInput.onchange=async(e)=>{
+    const f=e.target.files[0];if(!f)return;
+    try{const dataUrl=await new Promise(r=>{const fr=new FileReader();fr.onload=()=>r(fr.result);fr.readAsDataURL(f);});
+      sSet('tg_profile_banner',dataUrl);$('pfBanner').style.backgroundImage='url("'+dataUrl+'")';toast('横幅已更新（仅在本应用显示）');
+    }catch(err){toast('横幅设置失败：'+(err&&err.message||err));}
+    e.target.value='';
+  };
+  // 头像：上传到 Telegram 账号
+  const avatarInput=$('pfAvatarInput');
+  if($('pfAvatarWrap'))$('pfAvatarWrap').onclick=()=>avatarInput.click();
+  if(avatarInput)avatarInput.onchange=async(e)=>{
+    const f=e.target.files[0];if(!f||!client)return;
+    toast('正在更新头像…');
+    try{
+      const inputFile=await uploadFileToInput(f);
+      await client.invoke(new Api.photos.UploadProfilePhoto({file:inputFile}));
+      const me=await client.getMe();selfMe=me;
+      try{sSet('tg_self',JSON.stringify({id:me.id,firstName:me.firstName,lastName:me.lastName,username:me.username,phone:me.phone}));}catch(err){}
+      showAccount(me);loadAvatarInto($('pfAvatar'),me);loadDialogs();
+      toast('头像已更新');
+    }catch(err){toast('头像更新失败：'+(err&&err.message||err));}
+    e.target.value='';
+  };
+  // 保存名字/姓氏/简介 → Telegram 账号
+  if($('pfSave'))$('pfSave').onclick=async()=>{
+    if(!client)return;
+    const first=$('pfFirst').value.trim();
+    if(!first){toast('名字不能为空');return;}
+    const last=$('pfLast').value.trim();
+    const about=$('pfAbout').value.trim();
+    const btn=$('pfSave');btn.disabled=true;
+    try{
+      const me=await client.invoke(new Api.account.UpdateProfile({firstName:first,lastName:last,about}));
+      selfMe=me;
+      try{sSet('tg_self',JSON.stringify({id:me.id,firstName:me.firstName,lastName:me.lastName,username:me.username,phone:me.phone}));}catch(err){}
+      sSet('tg_profile_about',about);
+      showAccount(me);toast('资料已保存');closeProfilePanel();loadDialogs();
+    }catch(err){toast('保存失败：'+(err&&err.message||err));}
+    finally{btn.disabled=false;}
+  };
+})();
 
 init();
 installSwipeGuard();
