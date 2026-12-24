@@ -18,9 +18,9 @@ function sDel(k){ try{ window.localStorage.removeItem(k); }catch(e){} try{ docum
 
 // ===== 配置 =====
 // 版本标记：F12 控制台看这行日志即可确认部署是否更新（应与最新发布说明一致）
-const BUILD='V1.2.1';
-const BUILD_TIME='2026.12.24.2';
-const BUILD_DETAIL='v2026.12.24.2 · 版本条贴底 · 对话卡片四段式统一 · 修复媒体加载失败与刷新才显示';
+const BUILD='V1.2.2';
+const BUILD_TIME='2026.09.23.3';
+const BUILD_DETAIL='v2026.09.23.3 · 频道/群组第一段区分与头像28px · 跳到最新按钮与未读分隔条可点击';
 console.log('[tg] build', BUILD, BUILD_DETAIL);
 // 配置三级回退：构建期环境变量(VITE_*) → 页面全局 window.__TG_CONFIG → localStorage/内存
 // 这样即便直接上传未带密钥的 dist，也能在登录卡片里填一次 API_ID/HASH/代理，免去反复重新打包
@@ -1018,9 +1018,17 @@ function refreshScrollBtn(){
   if(newMsgCount>0){ btn.classList.add('has-new'); const b=btn.querySelector('.badge'); if(b)b.textContent=newMsgCount>99?'99+':String(newMsgCount); }
   else btn.classList.remove('has-new');
 }
-el.messages.addEventListener('scroll',()=>{ if(el.messages.scrollTop<60) loadOlder(); refreshScrollBtn(); });
+el.messages.addEventListener('scroll',()=>{ if(el.messages.scrollTop<240) loadOlder(); refreshScrollBtn(); });
 const _sb=scrollBottomBtn();
-if(_sb)_sb.addEventListener('click',()=>{ newMsgCount=0; el.messages.scrollTo({top:el.messages.scrollHeight,behavior:'smooth'}); refreshScrollBtn(); });
+function jumpToLatest(){
+  newMsgCount=0;
+  el.messages.scrollTo({top:el.messages.scrollHeight,behavior:'smooth'});
+  flushReadState();                       // 到达最新即标记已读，清除主页红点
+  setTimeout(refreshScrollBtn,450);
+}
+if(_sb)_sb.addEventListener('click',jumpToLatest);
+// 未读分隔条也可点击直达最新（与官方未读分隔线一致）
+el.messages.addEventListener('click',e=>{ if(e.target.closest('.unread-sep'))jumpToLatest(); });
 
 // ===== 渲染单条消息 =====
 // 一条消息含多条媒体（相册）时合并为一张拼图卡
@@ -1183,10 +1191,13 @@ async function renderItem(items, prepend){
     headEntity=currentEntity;headName=chatName(currentEntity);
   }
   if(headName||headEntity){
-    const sr=document.createElement('div');sr.className='msg-head';
-    const sa=document.createElement('div');sa.className='avatar';loadAvatarInto(sa,headEntity);
+    // 频道卡：频道头像 + 频道名称 +「频道」标识；群组卡：发送者头像 + 用户名称（无标识），一眼可区分
+    const sr=document.createElement('div');sr.className='msg-head '+(bc&&!first.out?'is-channel':'is-group');
+    const sa=document.createElement('div');sa.className='avatar xs';loadAvatarInto(sa,headEntity);
     const sn=document.createElement('div');sn.className='sender';sn.textContent=headName||'用户';
-    sr.append(sa,sn);bubble.appendChild(sr);
+    sr.append(sa,sn);
+    if(bc&&!first.out){const tag=document.createElement('span');tag.className='head-tag';tag.textContent='频道';sr.appendChild(tag);}
+    bubble.appendChild(sr);
   }
   // ── 第二段：标题 / 文字内容 / 链接（无文字则不创建该段，不占位）──
   const text=items.map(m=>m.message||'').filter(Boolean).join('\n');
