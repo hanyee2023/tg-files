@@ -274,34 +274,68 @@
   .viewer-btn{width:42px;height:42px;border-radius:50%;background:rgba(255,255,255,.12);color:#fff;display:flex;align-items:center;justify-content:center;}
   .viewer-btn svg{width:22px;height:22px;}
 
-  /* 观影模式（抖音式全屏上下滑） */
-  #cinema{position:fixed;inset:0;background:#000;z-index:300;display:none;overflow:hidden;touch-action:none;}
-  #cinema.open{display:block;}
-  #cinemaStage{position:absolute;inset:0;}
-  #cinemaStage .cv-item{position:absolute;inset:0;display:none;align-items:center;justify-content:center;}
-  #cinemaStage .cv-item.active{display:flex;}
-  #cinemaStage img,#cinemaStage video{max-width:100vw;max-height:100vh;width:100%;height:100%;object-fit:contain;}
-  #cinemaBar{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;justify-content:space-between;padding:12px 14px;z-index:7;pointer-events:none;}
-  #cinemaBar>*{pointer-events:auto;}
-  .cinema-btn{width:42px;height:42px;border-radius:50%;background:rgba(0,0,0,.4);color:#fff;display:flex;align-items:center;justify-content:center;}
-  .cinema-btn svg{width:22px;height:22px;}
+  /* 网盘全屏浏览：全屏上下滑切换媒体（抖音式），流式边下边播 */
+  #netdiskViewer{position:fixed;inset:0;background:#000;z-index:300;display:none;overflow:hidden;touch-action:none;}
+  #netdiskViewer.open{display:block;}
+  #nvStage{position:absolute;inset:0;}
+  #nvStage .nv-item{position:absolute;inset:0;display:none;align-items:center;justify-content:center;}
+  #nvStage .nv-item.active{display:flex;}
+  #nvStage img,#nvStage video{max-width:100vw;max-height:100vh;width:100%;height:100%;object-fit:contain;}
+  #nvBar{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;justify-content:space-between;padding:12px 14px;z-index:7;pointer-events:none;}
+  #nvBar>*{pointer-events:auto;}
+  .nv-btn{width:42px;height:42px;border-radius:50%;background:rgba(0,0,0,.4);color:#fff;display:flex;align-items:center;justify-content:center;}
+  .nv-btn svg{width:22px;height:22px;}
   /* 静音按钮：开/关状态用背景色和斜杠明确区分 */
-  #cinemaMute{transition:background .15s;}
-  #cinemaMute.muted{background:rgba(229,81,62,.9);}   /* 静音=红色 */
-  #cinemaMute.unmuted{background:rgba(47,208,106,.9);} /* 有声=绿色 */
-  #cinemaMute .mute-slash{display:none;}
-  #cinemaMute.muted .mute-slash{display:block;}
-  #cinemaCount{color:#fff;font-size:15px;font-weight:600;background:rgba(0,0,0,.4);padding:8px 16px;border-radius:18px;font-variant-numeric:tabular-nums;}
-  #cinemaBarCenter{display:flex;align-items:center;gap:10px;}
-  #cinemaLoading{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#fff;font-size:14px;z-index:6;}
-  /* 观影模式底部合并进度条：灰底轨道 + 蓝色加载 + 绿色播放，可拖动跳转 */
-  #cinemaSeek{position:absolute;left:12px;right:12px;bottom:16px;height:34px;z-index:8;display:flex;align-items:center;touch-action:none;}
+  #nvMute{transition:background .15s;}
+  #nvMute.muted{background:rgba(229,81,62,.9);}   /* 静音=红色 */
+  #nvMute.unmuted{background:rgba(47,208,106,.9);} /* 有声=绿色 */
+  #nvMute .mute-slash{display:none;}
+  #nvMute.muted .mute-slash{display:block;}
+  #nvCount{color:#fff;font-size:15px;font-weight:600;background:rgba(0,0,0,.4);padding:8px 16px;border-radius:18px;font-variant-numeric:tabular-nums;}
+  #nvBarCenter{display:flex;align-items:center;gap:8px;}
+  #nvLoading{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#fff;font-size:14px;z-index:6;}
+  /* 底部合并进度条：灰底轨道 + 蓝色加载 + 绿色播放，可拖动跳转 */
+  #nvSeek{position:absolute;left:12px;right:12px;bottom:16px;height:34px;z-index:8;display:flex;align-items:center;touch-action:none;}
   .cs-track{position:relative;flex:1;height:22px;display:flex;align-items:center;cursor:pointer;}
   .cs-rail{position:absolute;left:0;right:0;height:5px;border-radius:3px;background:rgba(255,255,255,.28);overflow:hidden;}
   .cs-loaded{position:absolute;left:0;top:0;bottom:0;width:0;background:#4aa8ff;border-radius:3px;transition:width .12s linear;}
   .cs-played{position:absolute;left:0;top:0;bottom:0;width:0;background:#2fd06a;border-radius:3px;}
   .cs-knob{position:absolute;left:0;width:13px;height:13px;border-radius:50%;background:#fff;transform:translateX(-50%);box-shadow:0 1px 5px rgba(0,0,0,.5);pointer-events:none;}
   .cs-time{color:#fff;font-size:12px;font-variant-numeric:tabular-nums;margin-left:10px;min-width:84px;text-align:right;text-shadow:0 1px 3px rgba(0,0,0,.8);}
+
+  /* 网盘九宫格：一行三列，灰线分隔 */
+  .nk-view-btn{width:34px;height:34px;flex:0 0 auto;border-radius:8px;background:var(--tg-panel-2);color:var(--tg-sub);display:flex;align-items:center;justify-content:center;}
+  .nk-view-btn svg{width:18px;height:18px;}
+  #netdiskGrid.grid-mode{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--tg-border);padding:1px;align-content:start;}
+  .nk-card{background:var(--tg-panel);padding:6px 6px 4px;min-width:0;display:flex;flex-direction:column;cursor:pointer;user-select:none;-webkit-touch-callout:none;}
+  .nk-card-thumb{width:100%;aspect-ratio:1/1;border-radius:8px;overflow:hidden;background:var(--tg-attach) center/cover no-repeat;position:relative;}
+  .nk-card-thumb.video::after{content:'▶';position:absolute;right:6px;bottom:6px;width:22px;height:22px;border-radius:50%;background:rgba(0,0,0,.55);color:#fff;display:flex;align-items:center;justify-content:center;font-size:10px;}
+  .nk-card-meta{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:6px 2px 1px;font-size:11px;color:var(--tg-sub);min-width:0;}
+  .nk-card-type{font-weight:700;color:var(--tg-text);letter-spacing:.3px;}
+  .nk-card-size{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  /* 长按卡片底部编辑栏 */
+  #nkActionSheet{position:fixed;inset:0;z-index:380;display:none;align-items:flex-end;background:rgba(0,0,0,.4);}
+  #nkActionSheet.open{display:flex;}
+  .nk-sheet{width:100%;background:var(--tg-panel);border-radius:16px 16px 0 0;padding:10px 12px calc(14px + env(safe-area-inset-bottom));box-shadow:0 -4px 24px rgba(0,0,0,.25);}
+  .nk-sheet-title{font-size:12px;color:var(--tg-sub);padding:6px 10px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-bottom:1px solid var(--tg-border);}
+  .nk-sheet-actions{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 4px;}
+  .nk-sheet-actions button{flex:1 1 40%;padding:12px 8px;border-radius:10px;background:var(--tg-panel-2);color:var(--tg-text);font-size:14px;font-weight:600;}
+  .nk-sheet-actions button.danger{color:var(--tg-danger);}
+  .nk-sheet-cancel{width:100%;padding:12px;border-radius:10px;background:var(--tg-panel-2);color:var(--tg-sub);font-size:14px;font-weight:600;margin-top:4px;}
+  /* 对话内可点击链接 */
+  .msg-link{color:var(--tg-blue);text-decoration:underline;cursor:pointer;}
+  /* 链接操作确认弹窗（加入群组/添加联系人） */
+  #tgLinkModal{position:fixed;inset:0;z-index:410;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.45);}
+  #tgLinkModal.open{display:flex;}
+  .tlm-box{background:var(--tg-panel);border-radius:14px;padding:20px;max-width:320px;width:86vw;box-shadow:0 8px 30px rgba(0,0,0,.3);text-align:center;}
+  .tlm-avatar{width:64px;height:64px;border-radius:50%;background:var(--tg-attach);color:#fff;font-size:26px;display:flex;align-items:center;justify-content:center;margin:0 auto 10px;overflow:hidden;}
+  .tlm-avatar img{width:100%;height:100%;object-fit:cover;}
+  .tlm-title{font-size:17px;font-weight:700;color:var(--tg-text);}
+  .tlm-sub{font-size:13px;color:var(--tg-sub);margin-top:4px;line-height:1.5;}
+  .tlm-actions{display:flex;flex-direction:column;gap:8px;margin-top:16px;}
+  .tlm-actions button{padding:11px;border-radius:10px;font-size:14px;font-weight:600;}
+  .tlm-primary{background:var(--tg-blue);color:#fff;}
+  .tlm-secondary{background:var(--tg-panel-2);color:var(--tg-text);}
 
   /* 个人信息设置面板 */
   #profilePanel{position:fixed;inset:0;background:var(--tg-bg);z-index:260;display:none;flex-direction:column;overflow-y:auto;}
@@ -568,6 +602,13 @@
     },true);
     window.addEventListener('unhandledrejection',function(e){
       var r=e&&e.reason;
+      var n=(r&&r.name)||'';
+      // 浏览器权限拒绝 / 用户主动取消（剪贴板、系统分享、自动播放等）不是应用错误，
+      // 由具体功能自行降级处理，不写入错误报告以免误导。
+      if(n==='NotAllowedError'||n==='AbortError'||n==='SecurityError'){
+        console.warn('[ignore] 浏览器权限/取消类拒绝：',n,r&&r.message||'');
+        return;
+      }
       reportError('未处理 Promise 错误', describeError(r));
     });
     // 自检：6 秒后主脚本仍未运行（window.__CFG 不存在）→ 说明 JS 加载失败。
@@ -714,12 +755,6 @@
         <select id="netdiskSelect"></select>
       </div>
       <div class="opt"><button id="btnEnterNetdisk" class="primary-btn">进入网盘</button></div>
-      <div class="section-title">观影模式</div>
-      <div class="opt col">
-        <div class="opt-line"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 8 16 12 10 16 10 8"/></svg></span><span class="label">选择对话/频道作为片源</span></div>
-        <select id="cinemaSelect"></select>
-      </div>
-      <div class="opt"><button id="btnEnterCinema" class="primary-btn">▶ 进入观影模式</button></div>
       <div class="section-title">账号</div>
       <div class="opt"><button id="btnLogout" class="danger-btn">退出登录</button></div>
       <div id="buildTag"></div>
@@ -733,6 +768,9 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
       </button>
       <div class="nk-title">我的网盘</div>
+      <button id="btnNetdiskView" class="nk-view-btn" title="切换列表/九宫格">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+      </button>
       <div class="nk-search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
         <input id="netdiskSearchInput" placeholder="搜索文件" autocomplete="off">
@@ -787,21 +825,24 @@
     <div id="viewerCap"></div>
   </div>
 
-  <!-- 观影模式（抖音式上下滑浏览图片/视频，全屏） -->
-  <div id="cinema">
-    <div id="cinemaStage"></div>
-    <div id="cinemaBar">
-      <button class="cinema-btn" id="cinemaClose" title="退出观影模式">
+  <!-- 网盘全屏浏览：上下滑切换图片/视频，流式边下边播 -->
+  <div id="netdiskViewer">
+    <div id="nvStage"></div>
+    <div id="nvBar">
+      <button class="nv-btn" id="nvClose" title="退出全屏浏览">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
-      <div id="cinemaBarCenter">
-        <div id="cinemaCount">0 / 0</div>
+      <div id="nvBarCenter">
+        <div id="nvCount">0 / 0</div>
+        <button class="nv-btn" id="nvShare" title="分享">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5 8.6 10.5"/></svg>
+        </button>
       </div>
-      <button class="cinema-btn" id="cinemaMute" title="点击切换声音">
+      <button class="nv-btn" id="nvMute" title="点击切换声音">
         <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M19 5a10 10 0 0 1 0 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line class="mute-slash" x1="3" y1="3" x2="21" y2="21" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
       </button>
     </div>
-    <div id="cinemaSeek">
+    <div id="nvSeek">
       <div class="cs-track" id="csTrack">
         <div class="cs-rail">
           <div class="cs-loaded" id="csLoaded"></div>
@@ -837,6 +878,25 @@
         <button class="ec-cancel">取消</button>
         <button class="ec-ok">退出</button>
       </div>
+    </div>
+  </div>
+
+  <!-- 网盘卡片长按底部编辑栏 -->
+  <div id="nkActionSheet">
+    <div class="nk-sheet">
+      <div class="nk-sheet-title" id="nkSheetTitle"></div>
+      <div class="nk-sheet-actions" id="nkSheetActions"></div>
+      <button class="nk-sheet-cancel" id="nkSheetCancel">取消</button>
+    </div>
+  </div>
+
+  <!-- 链接操作弹窗（加入群组 / 添加联系人） -->
+  <div id="tgLinkModal">
+    <div class="tlm-box">
+      <div class="tlm-avatar" id="tlmAvatar"></div>
+      <div class="tlm-title" id="tlmTitle"></div>
+      <div class="tlm-sub" id="tlmSub"></div>
+      <div class="tlm-actions" id="tlmActions"></div>
     </div>
   </div>
 
