@@ -21,9 +21,9 @@ function sDel(k){ try{ window.localStorage.removeItem(k); }catch(e){} try{ docum
 
 // ===== 配置 =====
 // 版本标记：F12 控制台看这行日志即可确认部署是否更新（应与最新发布说明一致）
-const BUILD='V1.2.11';
-const BUILD_TIME='2026.12.24.1';
-const BUILD_DETAIL='v2026.12.24.1 · 修复云端构建：mp4box 改为内置模块(不再依赖 npm 解析，CI 零额外依赖) · MSE 流式播放 / offset 续传 / 网盘点击可播 逻辑不变';
+const BUILD='V1.2.13';
+const BUILD_TIME='2026.12.24.3';
+const BUILD_DETAIL='v2026.12.24.3 · 顶部红条屏显任何运行/加载错误(手机可直接截图) · 其余逻辑同 V1.2.11（MSE 流式播放/续传/网盘点击可播）';
 console.log('[tg] build', BUILD, BUILD_DETAIL);
 // 诊断：确认流式播放能力（MSE + mp4box 是否成功加载），手机上也可在控制台核对
 try{ console.log('[tg] mse='+(typeof MediaSource!=='undefined')+' mp4box='+!!(MP4Box&&MP4Box.createFile)); }catch(e){}
