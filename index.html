@@ -100,7 +100,9 @@
   .thumb-fb{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--tg-sub);padding:10px;text-align:center;box-sizing:border-box;cursor:pointer;}
   .thumb-fb svg{width:28px;height:28px;opacity:.6;}
   .nk-card-thumb .thumb-fb{font-size:0;}
-  /* 第三段：媒体区贴满气泡，左右不留白（圆角由气泡统一裁切） */
+  /* 第三段：有媒体的气泡给回原来的固定宽度基准（min(340px,72vw)），避免纯媒体卡塌缩变小；
+     媒体区 100% 填满气泡，左右仍不留白（圆角由气泡统一裁切） */
+  .msg.has-media{width:min(340px,72vw);max-width:100%;}
   .msg.has-media .msg-media{margin-top:0;width:100%;max-width:100%;border-radius:0;min-height:0;}
   .msg.has-media .msg-media img,.msg.has-media .msg-media video,.msg.has-media .lazy-ph{border-radius:0;}
   .msg.has-media .vp-wrap{border-radius:0;}
