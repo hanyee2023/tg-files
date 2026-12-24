@@ -80,30 +80,36 @@
   .row{display:flex;width:100%;margin:2px 0;}
   .row.out{justify-content:flex-end;}
   .row.in{justify-content:flex-start;}
-  .msg{max-width:78%;padding:6px 10px 8px 12px;border-radius:14px;position:relative;box-shadow:var(--tg-shadow);font-size:15px;line-height:1.35;word-wrap:break-word;background:var(--tg-bubble-in);color:var(--tg-text);}
+  /* 统一四段式消息卡片：①头像+名称 ②文字/标题/链接 ③媒体区（满宽无留白） ④观看次数+时间 */
+  .msg{max-width:78%;padding:0;border-radius:14px;position:relative;box-shadow:var(--tg-shadow);font-size:15px;line-height:1.35;word-wrap:break-word;background:var(--tg-bubble-in);color:var(--tg-text);overflow:hidden;}
   .row.in .msg{border-bottom-left-radius:4px;}
   .row.out .msg{border-bottom-right-radius:4px;}
-  .sender-row{display:flex;align-items:center;gap:6px;margin-bottom:3px;}
+  /* 第一段：头像 + 名称（左右排列，复用上一版 .avatar.xs = 28px） */
+  .msg-head{display:flex;align-items:center;gap:6px;padding:7px 12px 3px;}
+  .msg-head .head-tag{font-size:10px;line-height:1;padding:3px 6px;border-radius:8px;background:var(--tg-panel-2);color:var(--tg-sub);flex:0 0 auto;}
   .msg .sender{font-size:13px;font-weight:600;color:var(--tg-blue);}
-  .msg .text{white-space:pre-wrap;}
+  /* 第二段：标题 / 文字 / 链接 */
+  .msg .text{white-space:pre-wrap;padding:2px 12px 4px;}
+  .msg.has-media>.text{padding:2px 12px 5px;}
   .msg .mt{font-size:11px;opacity:.55;float:right;margin:4px 0 -2px 8px;}
 
-  .msg-media{position:relative;margin-top:4px;border-radius:10px;overflow:hidden;background:var(--tg-attach);min-height:60px;display:flex;align-items:center;justify-content:center;width:min(340px,72vw);max-width:100%;}
-  .msg-media img{display:block;width:100%;max-width:340px;border-radius:10px;}
-  .msg-media video{width:100%;max-width:340px;border-radius:10px;background:#000;display:block;}
-  .lazy-ph{width:100%;height:0;padding-bottom:75%;background:var(--tg-attach);border-radius:10px;background-size:cover;background-position:center;background-repeat:no-repeat;}
-  /* 对话中的媒体卡片：去掉独立圆角与左右留白，媒体区贴满气泡（圆角由气泡统一裁切） */
-  .msg.has-media{padding:0;}
-  .msg.has-media>.text{padding:6px 12px 0;}
-  .msg.has-media>.sender-row{padding:6px 12px 0;}
-  .msg.has-media .msg-media{margin-top:0;width:min(340px,72vw);max-width:100%;border-radius:0;min-height:0;}
+  .msg-media{position:relative;margin:0;border-radius:0;overflow:hidden;background:var(--tg-attach);min-height:60px;display:flex;align-items:center;justify-content:center;width:100%;max-width:100%;}
+  .msg-media img{display:block;width:100%;border-radius:0;}
+  .msg-media video{width:100%;border-radius:0;background:#000;display:block;}
+  .lazy-ph{position:relative;width:100%;height:0;padding-bottom:75%;background:var(--tg-attach);border-radius:0;background-size:cover;background-position:center;background-repeat:no-repeat;}
+  .thumb-fb{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--tg-sub);padding:10px;text-align:center;box-sizing:border-box;cursor:pointer;}
+  .thumb-fb svg{width:28px;height:28px;opacity:.6;}
+  .nk-card-thumb .thumb-fb{font-size:0;}
+  /* 第三段：媒体区贴满气泡，左右不留白（圆角由气泡统一裁切） */
+  .msg.has-media .msg-media{margin-top:0;width:100%;max-width:100%;border-radius:0;min-height:0;}
   .msg.has-media .msg-media img,.msg.has-media .msg-media video,.msg.has-media .lazy-ph{border-radius:0;}
   .msg.has-media .vp-wrap{border-radius:0;}
-  .msg.has-media .msg-foot{padding:2px 12px 4px;}
+  .msg.has-media .msg-foot{padding:2px 12px 6px;}
   .msg.has-media .msg-actions{overflow:visible;}
   .play-overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.28);cursor:pointer;}
   .play-overlay svg{width:54px;height:54px;filter:drop-shadow(0 2px 4px rgba(0,0,0,.5));}
   .media-size{position:absolute;left:6px;bottom:6px;background:rgba(0,0,0,.55);color:#fff;font-size:11px;padding:2px 7px;border-radius:10px;z-index:2;}
+  .msg-media .file-card{display:flex;align-items:center;gap:10px;padding:12px;background:var(--tg-active);border-radius:0;margin:0;width:100%;box-sizing:border-box;cursor:pointer;}
   .file-card{display:flex;align-items:center;gap:10px;padding:10px;background:var(--tg-active);border-radius:10px;margin-top:4px;}
   .file-card .fi{width:40px;height:40px;border-radius:8px;background:var(--tg-blue);color:#fff;display:flex;align-items:center;justify-content:center;flex:0 0 auto;}
   .file-card .fn{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
@@ -171,7 +177,7 @@
   .acc-logout{margin-left:auto;position:relative;z-index:3;color:#fff;font-size:12px;font-weight:600;padding:6px 11px;border-radius:15px;background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.4);flex:0 0 auto;white-space:nowrap;}
   .acc-logout:active{background:rgba(255,255,255,.32);}
 
-  .panel-body{flex:1;overflow-y:auto;padding:0 0 16px;}
+  .panel-body{flex:1;min-height:0;overflow-y:auto;padding:0 0 8px;}
   .section-title{padding:16px 16px 8px;font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--tg-sub);font-weight:600;border-top:1px solid var(--tg-border);margin-top:6px;}
   .section-title:first-of-type{border-top:none;margin-top:0;}   /* 头像区下方第一组不重复加线 */
   /* 可折叠分组标题（外观默认折叠） */
@@ -204,12 +210,13 @@
   .primary-btn:hover{background:var(--tg-blue-shade);}
   .danger-btn{width:100%;color:var(--tg-danger);font-weight:600;font-size:15px;padding:11px;border-radius:10px;background:none;transition:background .12s;}
   .danger-btn:hover{background:var(--tg-hover);}
-  /* 回到底部悬浮按钮（Telegram 风格：左下角圆形，带未读计数角标） */
-  #btnScrollBottom{position:absolute;left:16px;bottom:64px;width:46px;height:46px;border-radius:50%;background:var(--tg-panel);color:var(--tg-blue);border:1px solid var(--tg-border);box-shadow:0 2px 10px rgba(0,0,0,.18);display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:8;opacity:0;transform:translateY(8px) scale(.9);pointer-events:none;transition:opacity .18s,transform .18s;}
+  /* 跳到最新消息（Telegram 官方风格：圆形悬浮按钮 + 新消息计数角标；官方没有“下一页”按钮） */
+  #btnScrollBottom{position:absolute;left:16px;bottom:64px;width:48px;height:48px;border-radius:50%;background:var(--tg-blue);color:#fff;border:2px solid var(--tg-panel);box-shadow:0 3px 12px rgba(0,0,0,.28);display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:8;opacity:0;transform:translateY(8px) scale(.9);pointer-events:none;transition:opacity .18s,transform .18s;}
   #btnScrollBottom.show{opacity:1;transform:translateY(0) scale(1);pointer-events:auto;}
   #btnScrollBottom svg{width:24px;height:24px;}
-  #btnScrollBottom .badge{position:absolute;top:-5px;right:-5px;min-width:19px;height:19px;padding:0 5px;background:var(--tg-blue);color:#fff;border-radius:10px;font-size:11px;font-weight:600;display:none;align-items:center;justify-content:center;line-height:1;border:2px solid var(--tg-panel);}
+  #btnScrollBottom .badge{position:absolute;top:-5px;right:-5px;min-width:19px;height:19px;padding:0 5px;background:var(--tg-danger);color:#fff;border-radius:10px;font-size:11px;font-weight:600;display:none;align-items:center;justify-content:center;line-height:1;border:2px solid var(--tg-panel);}
   #btnScrollBottom.has-new .badge{display:flex;}
+  .unread-sep{cursor:pointer;}
   .bg-file{font-size:13px;color:var(--tg-blue);cursor:pointer;text-decoration:underline;}
 
   /* 网盘（全屏，应用主界面） */
@@ -252,8 +259,8 @@
   .vp-mute{width:28px;height:28px;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.12);border-radius:50%;color:#fff;border:none;cursor:pointer;padding:0;}
   .vp-mute svg{width:16px;height:16px;fill:currentColor;}
 
-  /* 消息卡片（参考官方样式）：底部浏览量+时间 */
-  .msg-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:2px;font-size:11px;color:var(--tg-sub);}
+  /* 第四段：频道=观看次数+更新时间；群组=更新时间 */
+  .msg-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:2px 12px 6px;margin:0;font-size:11px;color:var(--tg-sub);}
   .vf-views{display:inline-flex;align-items:center;gap:3px;opacity:.9;}
   .vf-views svg{opacity:.85;}
   .vf-time{font-variant-numeric:tabular-nums;}
@@ -440,7 +447,7 @@
   #connOverlay .box .recon{margin-top:16px;padding:10px 16px;border:none;border-radius:10px;background:var(--tg-blue);color:#fff;font-size:15px;font-weight:600;cursor:pointer;}
 
   /* 相册（一条消息多条媒体）拼图：两列，单数时最后一张拉伸占满两格 */
-  .msg-media.album{display:grid;grid-template-columns:repeat(2,1fr);gap:2px;background:var(--tg-attach);border-radius:10px;overflow:hidden;min-width:180px;max-width:340px;margin-top:4px;}
+  .msg-media.album{display:grid;grid-template-columns:repeat(2,1fr);gap:2px;background:var(--tg-attach);border-radius:0;overflow:hidden;width:100%;min-width:0;max-width:100%;margin-top:0;}
   .album-cell{position:relative;height:0;padding-bottom:100%;background:var(--tg-attach) center/cover no-repeat;cursor:pointer;}
   .msg-media.album .album-cell:last-child:nth-child(odd){grid-column:span 2;padding-bottom:50%;}
   .album-cell.play::after{content:"";position:absolute;inset:0;margin:auto;width:0;height:0;border-left:18px solid #fff;border-top:11px solid transparent;border-bottom:11px solid transparent;filter:drop-shadow(0 1px 3px rgba(0,0,0,.6));}
@@ -477,7 +484,8 @@
   .cs-empty{color:var(--tg-sub);font-size:14px;text-align:center;padding:30px;}
   /* 屏显版本号：用于在手机上直接确认部署版本（无需 F12） */
   /* 版本号：移到设置栏底部，左侧版本+更新时间，右侧生效代理地址 */
-  #buildTag{margin:14px 16px 10px;display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:11px;color:var(--tg-sub);opacity:.75;border-top:1px solid var(--tg-border);padding-top:10px;font-variant-numeric:tabular-nums;user-select:text;cursor:pointer;line-height:1.6;}
+  /* 版本条：固定在设置面板最底部，贴底不留白（不随内容滚动） */
+  #buildTag{flex:0 0 auto;margin:0;display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:11px;color:var(--tg-sub);opacity:.75;border-top:1px solid var(--tg-border);padding:10px 16px calc(10px + env(safe-area-inset-bottom));font-variant-numeric:tabular-nums;user-select:text;cursor:pointer;line-height:1.6;background:var(--tg-panel);}
   #buildTag .bt-left{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
   #buildTag .bt-right{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:52%;text-align:right;}
 
@@ -763,8 +771,8 @@
         <select id="netdiskSelect"></select>
       </div>
       <div class="opt"><button id="btnEnterNetdisk" class="primary-btn">进入网盘</button></div>
-      <div id="buildTag"><span class="bt-left"></span><span class="bt-right"></span></div>
     </div>
+    <div id="buildTag"><span class="bt-left"></span><span class="bt-right"></span></div>
   </div>
 
   <!-- 网盘（全屏，应用主界面） -->
