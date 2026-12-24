@@ -55,6 +55,8 @@
   #searchWrap svg{width:18px;height:18px;color:var(--tg-sub);margin-right:6px;}
 
   #dialogs{flex:1;overflow-y:auto;}
+  /* 连接中/连接失败时的空列表提示：避免整片空白让人以为页面坏了 */
+  #dialogs:empty::after{content:'正在连接 Telegram… 若长时间停在这一屏，通常是因为代理 Worker 没有正确桥接 WebSocket（对 Telegram DC 主机返回 403 forbidden host 或 404）。可点左上角菜单 → 设置 → 底部版本号查看连接诊断。';display:block;padding:32px 22px;color:var(--tg-sub);font-size:13px;line-height:2;text-align:center;}
   .dialog{display:flex;align-items:center;gap:12px;padding:8px 12px;cursor:pointer;position:relative;border-radius:0;}
   .dialog:hover{background:var(--tg-hover);}
   .dialog.active{background:var(--tg-active);}
@@ -584,8 +586,27 @@
         }
         var badge=document.getElementById('errBadge');
         if(badge){ badge.style.display='flex'; badge.textContent=String(window.__errLog.length); }
+        // 屏显红条：手机上没法看控制台时，出错直接把原因显示在屏幕顶部，便于截图反馈
+        if(window.__fatalBar){ try{ window.__fatalBar(title,detail||''); }catch(e){} }
       }catch(e){ console.error('reportError fail',e); }
     }
+    // 屏显错误条（最多 3 条，点右上角 × 可关；纯内联实现，不依赖主脚本是否启动成功）
+    var __fatalBarCount=0;
+    window.__fatalBar=function(title,detail){
+      try{
+        if(__fatalBarCount>=3)return; __fatalBarCount++;
+        var bar=document.createElement('div');
+        bar.setAttribute('data-fatal','1');
+        bar.style.cssText='position:fixed;left:8px;right:8px;top:8px;z-index:99999;background:#7f1d1d;color:#fff;font:12px/1.55 ui-monospace,Menlo,Consolas,monospace;padding:10px 36px 10px 12px;border-radius:10px;box-shadow:0 6px 22px rgba(0,0,0,.45);max-height:44vh;overflow:auto;white-space:pre-wrap;word-break:break-word;text-align:left;';
+        bar.textContent='⚠ '+title+'\n'+(detail||'');
+        var x=document.createElement('button');
+        x.textContent='×';
+        x.style.cssText='position:absolute;right:4px;top:2px;background:transparent;border:0;color:#fff;font-size:22px;line-height:1;padding:6px 10px;';
+        x.onclick=function(e){ e.stopPropagation(); bar.remove(); };
+        bar.appendChild(x);
+        (document.body||document.documentElement).appendChild(bar);
+      }catch(e){}
+    };
     window.__reportError=reportError;
     function escapeHtml(s){return String(s||'').replace(/[&<>"']/g,function(c){return({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]);});}
     function describeError(err){
