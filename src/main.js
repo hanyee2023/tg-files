@@ -18,9 +18,9 @@ function sDel(k){ try{ window.localStorage.removeItem(k); }catch(e){} try{ docum
 
 // ===== 配置 =====
 // 版本标记：F12 控制台看这行日志即可确认部署是否更新（应与最新发布说明一致）
-const BUILD='V1.2.4';
-const BUILD_TIME='2026.09.23.5';
-const BUILD_DETAIL='v2026.09.23.5 · 频道第一段与头像补全 · 群组用户操作 · 长按菜单修正 · 128KB起播边下边播 · 全屏5图预览条';
+const BUILD='V1.2.6';
+const BUILD_TIME='2026.10.29.2';
+const BUILD_DETAIL='v2026.10.29.2 · 对话内存快照秒切与增量刷新 · 卡片头图直显 · 视频换源与暂停续播修复 · 全屏相邻预取秒切';
 console.log('[tg] build', BUILD, BUILD_DETAIL);
 // 配置三级回退：构建期环境变量(VITE_*) → 页面全局 window.__TG_CONFIG → localStorage/内存
 // 这样即便直接上传未带密钥的 dist，也能在登录卡片里填一次 API_ID/HASH/代理，免去反复重新打包
@@ -223,15 +223,22 @@ function _pumpDownloads(){
   const {task,resolve,reject}=_dlQueue.shift();
   Promise.resolve().then(task).then(resolve,e=>reject(e)).finally(()=>{_dlRunning=false;_pumpDownloads();});
 }
-// ===== 准流式播放：分段下载视频，头部(约1.5MB)到达立即开播，之后每多下 8MB 再无缝换源续播，
-// 直到全量完成换最终源。此前只在头部换源一次，moov 在尾部的视频头部无法解码会一直黑屏到全量下完，
-// 表现为"整个视频下载完成后才会播放"。换源时消费方需恢复播放位置（见 playVideo / renderViewer）。
-const STREAM_HEAD=128*1024;   // 起播头降到 128KB：第一个 256KB 分片到达即开播，减少首次预载
-const STREAM_STEP=4*1024*1024;
-async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onError,holdLock=true,cacheKey=null,headBytes=STREAM_HEAD,initialChunks=null,collectChunks=null}={}){
+// ===== 准流式播放：分段下载视频，头部到达立即开播，之后按递增步长无缝换源续播，
+// 直到全量完成换最终源。换源时消费方需恢复播放位置（见 playVideo / renderViewer）。
+// 关键修复（播放 1~2 秒就停 / 循环 / 点击继续无效）：
+//   ① 旧实现首片 128KB 开播后要等到 4MB 才第一次换源，128KB 的 Blob 通常只够播 1~2 秒，
+//      播完即 ended，此时蓝色进度条还在继续下载，用户看到"播 1~2 秒就卡住/重播"；
+//      现改换源步长为 512KB → 1MB → 2MB → 4MB → 8MB（前期密、后期疏），
+//      每次换源后消费方在 loadedmetadata 里先 seek 再恢复播放，不再停在短片末尾。
+//   ② 主动暂停/切换导致的 isStale() 中断不再触发 onError，避免旧流异常把播放器 DOM 清空、
+//      造成"点击继续无效果"。
+const STREAM_HEAD=128*1024;   // 起播头 128KB：第一个 256KB 分片到达即开播
+const STREAM_STEP=512*1024;   // 首个换源增量 512KB，之后翻倍至 8MB 封顶
+async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onError,onDone,holdLock=true,cacheKey=null,headBytes=STREAM_HEAD,initialChunks=null,collectChunks=null}={}){
   // holdLock=false：网盘全屏浏览预取相邻项时并行下载，不占用/不阻塞全局视频串行锁
   if(holdLock)streamHold=true;
   try{
+    if(isStale())return;
     const info=mediaInfo(msg);const mime=(info&&info.mime)||'video/mp4';
     const total=info?info.size:0;
     // 复用预取到的头部字节：iterDownload 仍从 0 开始，跳过已预取的前 skip 字节再拼接，
@@ -239,10 +246,11 @@ async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onErr
     const chunks=initialChunks&&initialChunks.length?initialChunks.slice():[];
     if(collectChunks){collectChunks.length=0;for(const c of chunks)collectChunks.push(c);}
     let skip=0;for(const c of chunks)skip+=c.length;
-    let got=skip;let nextSwap=Math.max(headBytes,got);let stale=false;
+    let got=skip;let nextSwap=Math.max(headBytes,got);let swapStep=STREAM_STEP;let stale=false;
+    const bumpSwap=()=>{const step=swapStep;swapStep=Math.min(swapStep*2,8*1024*1024);return step;};
     if(got>0&&got>=headBytes&&!isStale()&&onPartial&&total-got>262144){
       onPartial(new Blob(chunks,{type:mime}),got);
-      nextSwap=got+Math.max(STREAM_STEP,got);
+      nextSwap=got+bumpSwap();
     }
     const iter=client.iterDownload({file:msg.media,requestSize:262144,msgData:[entity,msg.id]});
     for await(const chunk of iter){
@@ -257,10 +265,9 @@ async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onErr
       }
       if(collectChunks)collectChunks.push(added);
       if(onProgress)onProgress(total?got/total:0,got);
-      // 头部到达先开播；之后按对数级步长换源（4MB → 8MB → 16MB…，临近结尾不换）。
-      // 旧实现每 8MB 就重建一次 Blob 并重载视频，大文件会换源上百次，越播越卡。
+      // 头部到达先开播；之后按 512KB→1MB→2MB→4MB…递增步长换源，临近结尾不换。
       if(got>=nextSwap&&total-got>262144){
-        nextSwap=got+Math.max(STREAM_STEP,got);
+        nextSwap=got+bumpSwap();
         if(onPartial)onPartial(new Blob(chunks,{type:mime}),got);
       }
     }
@@ -270,10 +277,12 @@ async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onErr
     if(cacheKey)mediaCache.set(cacheKey,URL.createObjectURL(full));
     if(onFull)onFull(full);
   }catch(e){
+    if(isStale())return;   // 主动中止（暂停/切走）不是播放失败
     console.warn('[tg] streamVideo error',e);
     if(onError)onError(e);
   }finally{
     if(holdLock){streamHold=false;_pumpDownloads();}
+    if(onDone)onDone();
   }
 }
 
@@ -399,20 +408,27 @@ function applyChatBg(){
 // ===== 头像（首字母保底 + 独立缓存/限流队列/失败重试）=====
 // 旧实现每次渲染都直接并发 downloadProfilePhoto，主页 50 个头像同时抢连接 → 限流后大量永久停在文字首字母。
 // 现改为独立队列（并发 6，与缩略图队列分离）+ 缓存复用 + 失败退避重试。
+// 关键修复（卡片头像始终停在文字首字母）：
+//   ① applyAvatar 原本有 !node.isConnected 直接 return；缓存命中时 loadAvatarInto 在节点插入 DOM
+//      之前同步调用 applyAvatar，于是被直接丢弃，之后同一节点再也不会重试 —— 对话列表/聊天头先缓存了
+//      同一实体，卡片渲染时必中缓存，因此卡片头像永远显示文字。现去掉该拦截（写游离节点无害）。
+//   ② 实体补全始终走 client.getEntity(id)（不能用伪 User 对象），确保 accessHash/photo 完整，
+//      否则 gramJS getInputPeer 会抛 "User without accessHash or min cannot be input"。
+//   ③ 队列优先级：正在看的卡片头像优先于主页 50 个对话头像；失败日志可见，退避重试且不卡死 waiters。
 const avatarCache=new Map();        // avatarKey -> blob URL
 const avatarQueue=[];
 const avatarWaiters=new Map();      // avatarKey -> [node]
-const avatarCooldown=new Map();
+const avatarCooldown=new Map();     // avatarKey -> 禁止重试截止（防限流打爆）
 const AVATAR_CONC=6;
 let avatarRunning=0;
 function avatarKeyOf(entity){return entity?(entity.className||'Entity')+':'+entity.id:null;}
 function resetAvatarBackoff(){avatarCooldown.clear();}
 function applyAvatar(node,url){
-  if(!node||!node.isConnected)return;
+  if(!node)return;
   node.style.backgroundImage=`url(${url})`;node.style.backgroundSize='cover';node.style.backgroundPosition='center';
   node.textContent='';
 }
-function loadAvatarInto(node,entity){
+function loadAvatarInto(node,entity,lowPriority=false){
   if(!node)return;
   node.textContent='';node.style.backgroundImage='';node.style.backgroundSize='cover';node.style.backgroundPosition='center';
   if(entity){node.textContent=getInitials(chatName(entity));node.style.background=avatarBg(chatName(entity));}
@@ -420,24 +436,33 @@ function loadAvatarInto(node,entity){
   const key=avatarKeyOf(entity);if(!key)return;
   if(avatarCache.has(key)){applyAvatar(node,avatarCache.get(key));return;}
   let arr=avatarWaiters.get(key);
-  if(arr){arr.push(node);return;}
+  if(arr){
+    if(!arr.includes(node))arr.push(node);
+    if(!lowPriority){for(const t of avatarQueue)if(t.key===key&&t.priority===0)t.priority=1;}
+    return;
+  }
   arr=[node];avatarWaiters.set(key,arr);
-  avatarQueue.push({key,entity,fails:0});
+  const task={key,entity,fails:0,priority:lowPriority?0:1};
+  avatarQueue.push(task);
+  avatarQueue.sort((a,b)=>b.priority-a.priority);
   pumpAvatarQueue();
 }
-// 头像实体补全：从 dialogs 拿到的精简对象 / 自己伪 User 可能缺 photo 字段，
-// 直接 downloadProfilePhoto 会拒绝并永远停在文字首字母；先补成完整实体再下载。
+// 头像实体补全：从 dialogs 拿到的精简对象 / 自己伪 User 可能缺 photo 或 accessHash，
+// gramJS downloadProfilePhoto 内部 getInputPeer 要求完整 Api.User/Api.Channel，否则静默失败。
+// 统一用 id 向服务端取完整实体（结果会被 gramJS 实体缓存复用，几乎无额外开销）。
 async function resolvePhotoEntity(ent){
   if(!ent)return ent;
-  if(ent.photo!==undefined)return ent;
-  try{ return (await client.getEntity(ent))||ent; }catch(e){ return ent; }
+  try{
+    const full=await client.getEntity(ent.id!=null?ent.id:ent);
+    return full||ent;
+  }catch(e){return ent;}
 }
 function pumpAvatarQueue(){
   while(avatarRunning<AVATAR_CONC&&avatarQueue.length){
     const task=avatarQueue.shift();
     avatarRunning++;
     Promise.resolve().then(()=>resolvePhotoEntity(task.entity))
-      .then(full=>withTimeout(client.downloadProfilePhoto(full),10000))
+      .then(full=>withTimeout(client.downloadProfilePhoto(full,{isBig:false}),15000))
       .then(buf=>{
         if(buf&&buf.length){
           const url=URL.createObjectURL(new Blob([buf],{type:'image/jpeg'}));
@@ -449,15 +474,16 @@ function pumpAvatarQueue(){
           // 服务端返回空 = 该账号确实没有设置头像，保留文字首字母，不重试
           avatarWaiters.delete(task.key);
         }
-      }).catch(()=>{
-        // 仅网络/限流失败才退避重试，避免永久停在首字母
+      }).catch(e=>{
+        // 仅网络/限流失败才退避重试；即使当前没有可见等待节点，也允许后续重新渲染再次尝试
+        console.warn('[tg] avatar load failed',task.key,e&&e.message||e);
         const arr=(avatarWaiters.get(task.key)||[]).filter(n=>n.isConnected);
-        if(arr.length&&task.fails<2){
+        if(task.fails<3){
           avatarWaiters.set(task.key,arr);
           task.fails++;
-          const delay=task.fails===1?1500:5000;
+          const delay=task.fails===1?1200:task.fails===2?4000:10000;
           avatarCooldown.set(task.key,Date.now()+delay);
-          setTimeout(()=>{avatarQueue.push(task);pumpAvatarQueue();},delay+100);
+          setTimeout(()=>{avatarQueue.push(task);avatarQueue.sort((a,b)=>b.priority-a.priority);pumpAvatarQueue();},delay+100);
         }else{
           avatarWaiters.delete(task.key);
         }
@@ -536,7 +562,8 @@ function cacheThumb(key,url){
   }
 }
 function withTimeout(p,ms){
-  return Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(new Error('thumb timeout')),ms))]);
+  let t;
+  return Promise.race([p,new Promise((_,rej)=>{t=setTimeout(()=>rej(new Error('thumb timeout')),ms);})]).finally(()=>clearTimeout(t));
 }
 function loadThumb(node,msg,force){
   if(!node||!msg)return;
@@ -680,6 +707,7 @@ function createClient(sessionStr){
 }
 // 登录态失效（AUTH_KEY_UNREGISTERED 等）时：清除本地旧会话，退回重新输手机号登录
 function resetToFreshLogin(reason){
+  ++chatNavToken;chatSnapshots.clear();senderCache.clear();lastFocusVideo=null;
   try{ sDel('tg_session'); sDel('tg_self'); }catch(e){}
   try{
     client=new TelegramClient(new StringSession(''),API_ID,API_HASH,{connectionRetries:3,retryDelay:1500,useWSS:true,networkSocket:ProxiedWebSockets,requestRetries:2});
@@ -820,6 +848,7 @@ function setConn(state,msg){
   else chip.style.opacity='1';
 }
 function finishLogin(me,silent){
+  ++chatNavToken;chatSnapshots.clear();senderCache.clear();lastFocusVideo=null;   // 登录/换号：清空上一账号的内存快照，防串号
   sSet('tg_session',client.session.save());
   try{sSet('tg_self',JSON.stringify({id:me.id,firstName:me.firstName,lastName:me.lastName,username:me.username,phone:me.phone}));}catch(e){}
   selfMe=me;setConn('ok');showAccount(me);loadDialogs();
@@ -953,7 +982,7 @@ function renderDialogs(list){
   if(!list.length){el.dialogs.innerHTML='<div class="empty-hint">没有对话</div>';return;}
   for(const d of list){
     const div=document.createElement('div');div.className='dialog';div.dataset.id=d.id;
-    const av=document.createElement('div');av.className='avatar';div.appendChild(av);loadAvatarInto(av,d.entity);
+    const av=document.createElement('div');av.className='avatar';div.appendChild(av);loadAvatarInto(av,d.entity,true);
     const meta=document.createElement('div');meta.className='meta';
     const name=document.createElement('div');name.className='name';name.textContent=d.name;
     const last=document.createElement('div');last.className='last';last.textContent=d.message?(d.message.message||(d.message.media?'[媒体]':'')):'';
@@ -985,23 +1014,111 @@ async function doSearch(){
   renderDialogs(local.concat(global));
 }
 
+// ===== 对话内存快照（切走/切回秒开，不重复拉消息与重绘 DOM）=====
+// 只存当前标签页内存，不落盘、不跨刷新；DOM 片段保留缩略图/头像/已下完的视频 blob URL，
+// 切回时先瞬时还原，再后台增量拉取最新消息（getMessages 最新一页 + id 去重），
+// 因此既没有"转圈重绘"，又能保证新消息/删除消息最终与服务端一致。
+const chatSnapshots=new Map();   // entityId -> {frag,mediaList,oldestId,scrollTop,atBottom,latestId,savedAt}
+const CHAT_SNAP_MAX=8;
+let chatNavToken=0;              // 对话导航代次：快速连续切换时废弃旧对话的异步加载/增量同步
+function refreshVisibleThumbs(){
+  requestAnimationFrame(()=>{
+    const box=el.messages.getBoundingClientRect();
+    el.messages.querySelectorAll('.msg-media,.album-cell').forEach(n=>{
+      if(!n._thumbMsg)return;
+      const r=n.getBoundingClientRect();
+      if(r.bottom>=box.top-600&&r.top<=box.bottom+600)loadThumb(n,n._thumbMsg);
+    });
+  });
+}
+function saveChatSnapshot(){
+  if(!currentEntity||!el.messages.querySelector('.row'))return;
+  const atBottom=isAtBottom();
+  const scrollTop=el.messages.scrollTop;
+  const latestId=currentMediaList.length?currentMediaList[currentMediaList.length-1].id:null;
+  const frag=document.createDocumentFragment();
+  while(el.messages.firstChild)frag.appendChild(el.messages.firstChild);
+  // 移出 DOM 不会自动暂停 <video>，主动停掉避免后台流继续抢带宽/发声
+  frag.querySelectorAll('video').forEach(v=>{try{v.pause();}catch(e){}});
+  lastFocusVideo=null;
+  chatSnapshots.set(currentEntity.id,{frag,mediaList:currentMediaList,oldestId,scrollTop,atBottom,latestId,savedAt:Date.now()});
+  // 简单 LRU：只保留最近 CHAT_SNAP_MAX 个对话，防止长时间使用后内存膨胀
+  while(chatSnapshots.size>CHAT_SNAP_MAX){
+    let oldestKey=null,oldestAt=Infinity;
+    for(const [k,v] of chatSnapshots){if(v.savedAt<oldestAt){oldestAt=v.savedAt;oldestKey=k;}}
+    if(oldestKey==null)break;
+    chatSnapshots.delete(oldestKey);
+  }
+}
+function restoreChatSnapshot(snap){
+  el.messages.innerHTML='';
+  el.messages.appendChild(snap.frag);
+  currentMediaList=snap.mediaList;
+  oldestId=snap.oldestId;
+  newMsgCount=0;
+  // 上次未读分隔条在标记已读后不再需要，避免切回时误导
+  el.messages.querySelectorAll('.unread-sep').forEach(x=>x.remove());
+  el.messages.scrollTop=snap.scrollTop;
+  requestAnimationFrame(()=>{el.messages.scrollTop=snap.scrollTop;refreshScrollBtn();});
+  refreshScrollBtn();
+  refreshVisibleThumbs();
+}
+async function syncChatDelta(snap,myNav){
+  const ent=currentEntity;
+  if(!ent||!client)return;
+  const alive=()=>myNav===chatNavToken&&currentEntity===ent;
+  const need=Math.max(60,Math.min(chatEnterUnread+20,200));
+  try{
+    const msgs=await client.getMessages(ent,{limit:need});
+    if(!alive()||!msgs||!msgs.length)return;
+    // 快照最后一条消息在服务端已不存在（被删除）→ 回退全量重载，避免留下幽灵消息
+    if(snap.latestId!=null&&msgs[0].id<snap.latestId&&!msgs.some(m=>m.id===snap.latestId)){
+      console.warn('[tg] 快照末条消息已删除，回退全量重载');
+      await loadMessages(myNav);return;
+    }
+    const existing=new Set(currentMediaList.map(m=>m.id));
+    const fresh=msgs.filter(m=>m&&!existing.has(m.id)).reverse();   // 最新→最旧 转为 旧→新
+    if(fresh.length){
+      for(const m of fresh){
+        if(!alive())return;
+        try{ await appendMessage(m,false); }catch(e){console.warn('[tg] 增量消息渲染失败：',e&&e.message||e);}
+      }
+      if(!alive())return;
+      flushAlbum(false);
+      if(snap.atBottom)el.messages.scrollTop=el.messages.scrollHeight;
+      else{newMsgCount+=fresh.length;refreshScrollBtn();}
+      refreshVisibleThumbs();
+    }
+  }catch(e){console.warn('[tg] 增量同步失败（保留快照内容）：',e&&e.message||e);}
+}
+
 // ===== 打开聊天 =====
 async function openChat(entity){
+  const myNav=++chatNavToken;
   resetThumbBackoff();   // 切换对话：清除上一对话的限流/失败冷却，保证新对话图片立即开始加载
+  saveChatSnapshot();    // 先保存当前对话的 DOM/滚动位置，切回时秒开
   // 读出本对话进入前的未读数（角标数字），定位未读起点用
   const dlg=currentDialogs.find(d=>String(d.id)===String(entity.id));
   chatEnterUnread=dlg?(dlg.unread||0):0;
-  currentEntity=entity;currentMediaList=[];senderCache.clear();
+  currentEntity=entity;currentMediaList=[];
   document.body.classList.add('chat-open');
   el.chatHeader.style.display='flex';el.composer.style.display='flex';
   el.chatTitle.textContent=chatName(entity);
   await loadAvatarInto(el.chatAvatar,entity);
   el.chatStatus.textContent=entity&&entity.className==='User'?'':(isBroadcast(entity)?'频道':'群组');
-  el.messages.innerHTML='<div class="loading-spinner"></div>';
-  await loadMessages();
+  const snap=chatSnapshots.get(entity.id);
+  if(snap){
+    // 命中快照：瞬时还原旧 DOM，随后后台增量同步新消息（不阻塞界面）
+    chatSnapshots.delete(entity.id);
+    restoreChatSnapshot(snap);
+    markChatRead(entity);
+    syncChatDelta(snap,myNav);
+  }else{
+    el.messages.innerHTML='<div class="loading-spinner"></div>';
+    await loadMessages(myNav);
+    if(myNav===chatNavToken)markChatRead(entity);
+  }
   loadDetails(entity);
-  // 已进入并渲染完未读位置 → 标记已读并清掉主页角标（失败静默，不阻塞浏览）
-  markChatRead(entity);
   document.querySelectorAll('.dialog').forEach(d=>d.classList.toggle('active',String(d.dataset.id)===String(entity.id)));
 }
 // 标记对话已读并清掉主页角标：进入对话、离开对话时都调用，保证角标反映"距上次离开至今"。
@@ -1015,18 +1132,23 @@ function markChatRead(ent){
 }
 // 兼容旧调用：离开对话/回侧边栏时标记已读
 function flushReadState(){ if(currentEntity)markChatRead(currentEntity); }
-async function loadMessages(){
+async function loadMessages(myNav=chatNavToken){
+  const ent=currentEntity;
+  const alive=()=>myNav===chatNavToken&&currentEntity===ent;
   // 单条消息渲染失败（个别异常消息/无权限）不应拖垮整页；逐条守卫
   const tryOnce=async()=>{
     // 未读定位：至少加载「未读数+15」条，确保未读起点消息落在已加载范围内
     const need=Math.max(40,Math.min(chatEnterUnread+15,400));
     const msgs=await client.getMessages(currentEntity,{limit:need});
+    if(!alive())return -1;   // 加载期间已切走：不往新对话 DOM 里写旧消息
     el.messages.innerHTML='';currentMediaList=[];newMsgCount=0;refreshScrollBtn();
     let ok=0;
     for(const m of msgs.reverse()){
+      if(!alive())return -1;
       try{ await appendMessage(m,false); ok++; }
       catch(e){ console.warn('[tg] 单条消息渲染失败，已跳过：',e&&e.message?e.message:e); }
     }
+    if(!alive())return -1;
     flushAlbum(false);
     oldestId=msgs.length?msgs[0].id:null;
     // 定位策略：有未读→停在未读起点并插入"以下有N条未读"；无未读→停在最底部
@@ -1036,20 +1158,14 @@ async function loadMessages(){
       el.messages.scrollTop=el.messages.scrollHeight;
     }
     // 保险：主动补触发视口附近缩略图，避免个别浏览器 IntersectionObserver 首次不回调导致整屏灰块
-    requestAnimationFrame(()=>{
-      const box=el.messages.getBoundingClientRect();
-      el.messages.querySelectorAll('.msg-media,.album-cell').forEach(n=>{
-        if(!n._thumbMsg)return;
-        const r=n.getBoundingClientRect();
-        if(r.bottom>=box.top-600&&r.top<=box.bottom+600)loadThumb(n,n._thumbMsg);
-      });
-    });
+    refreshVisibleThumbs();
     return ok;
   };
   let lastErr=null;
   for(let attempt=1;attempt<=3;attempt++){
     try{
       const ok=await tryOnce();
+      if(ok<0)return;   // 已切到别的对话，放弃本次渲染
       if(ok>0||attempt===3){loadingOlder=false;return;}  // 已加载出消息则停止重试
     }catch(e){
       lastErr=e;
@@ -1058,6 +1174,7 @@ async function loadMessages(){
     }
   }
   loadingOlder=false;
+  if(!alive())return;
   const detail=lastErr&&lastErr.message?lastErr.message:String(lastErr||'未知错误');
   el.messages.innerHTML='<div class="empty-hint">加载消息失败：'+detail+'<br><br>多为该频道接口瞬时错误或被限制（FLOOD_WAIT）。请稍后重试，或 F12 控制台查看 [tg] 日志。</div>';
   toast('加载消息失败：'+detail);
@@ -1291,6 +1408,7 @@ async function renderItem(items, prepend){
   if(!items||!items.length)return;
   const first=items[0];
   if(!first)return;
+  const myNav=chatNavToken;
   const row=document.createElement('div');row.className='row '+(first.out?'out':'in');
   const bubble=document.createElement('div');bubble.className='msg';bubble.dataset.id=first.id||'';
   const grp=isGroup(currentEntity);
@@ -1305,6 +1423,7 @@ async function renderItem(items, prepend){
     headEntity=currentEntity;headName=chatName(currentEntity);
   }else if(grp){
     const s=await getSender(first);
+    if(myNav!==chatNavToken)return;   // 等待发送者信息期间已切走：不往新对话 DOM/列表写旧消息
     headEntity=s||currentEntity;headName=chatName(headEntity);
   }else if(first.out){
     try{const me=JSON.parse(sGet('tg_self')||'null');if(me)headEntity={className:'User',id:me.id,firstName:me.firstName,lastName:me.lastName,username:me.username};}catch(e){}
@@ -1490,50 +1609,75 @@ async function playVideo(host,msg,entity){
     else if(e&&e.name!=='AbortError')console.warn('play error',e);
   }}
 
-  let started=false,userPaused=false,finished=false;
-  const pausedChunks=[];   // 保存已下载字节：暂停停载后恢复播放可零重复续传
+  let started=false,userPaused=false,finished=false,streaming=false,streamGen=0;
+  let streamChunks=[];     // 保存已下载字节：暂停停载后恢复播放可零重复续传；每次起流换独立数组，避免新旧流交叉污染
   let partialUrl=null;
   // 暂停或滑走即判定为过期，立刻中止下载流并暂停视频；带宽立即让给新播放的视频
   const isStale=()=>{
     if(lastFocusVideo!==msg){try{v.pause();}catch(e){}return true;}
     return userPaused;
   };
+  // 换源统一走「先 loadedmetadata → seek 回原位置 → 再 play」：
+  // 旧实现先 play() 再 seek，seek 会打断刚发起的 play（AbortError）或停在短分片末尾，
+  // 正是"播 1~2 秒就无限循环 / 点继续没反应"的直接原因。
+  function swapSrc(url,keep,afterMeta){
+    v.src=url;
+    v.addEventListener('loadedmetadata',()=>{
+      try{
+        const d=v.duration;
+        v.currentTime=isFinite(d)&&d>0.3?Math.max(0,Math.min(keep,d-0.25)):Math.max(0,keep);
+      }catch(e){}
+      if(afterMeta)afterMeta();
+      if(!userPaused&&lastFocusVideo===msg&&!v.ended)safePlay();
+    },{once:true});
+  }
   function startStream(){
-    if(finished||userPaused)return;
+    if(finished||userPaused||streaming)return;
+    const myGen=++streamGen;streaming=true;
+    const initial=streamChunks;
+    streamChunks=initial.slice();
     streamVideo(msg,entity,{
       isStale,headBytes:STREAM_HEAD,
-      initialChunks:pausedChunks.length?pausedChunks:null,
-      collectChunks:pausedChunks,
+      initialChunks:initial.length?initial:null,
+      collectChunks:streamChunks,
       onProgress:(p)=>{if(lastFocusVideo===msg)setLoadProgress(p);},
       onPartial:(blob)=>{
         if(lastFocusVideo!==msg||userPaused)return;
         const keep=v.currentTime||0;
         if(partialUrl)URL.revokeObjectURL(partialUrl);
         partialUrl=URL.createObjectURL(blob);
-        v.src=partialUrl;
-        v.addEventListener('loadedmetadata',()=>{try{v.currentTime=keep;}catch(e){}},{once:true});
-        // 起播点仅 128KB：首个分片到达即开播；之后边播边续载换源
-        if(!started||!userPaused){started=true;safePlay();}
+        started=true;
+        swapSrc(partialUrl,keep);
       },
       onFull:(blob)=>{
         if(lastFocusVideo!==msg)return;
-        finished=true;
+        finished=true;streaming=false;
         const url=URL.createObjectURL(blob);mediaCache.set(key,url);
         if(partialUrl){URL.revokeObjectURL(partialUrl);partialUrl=null;}
-        const t=v.currentTime||0;
-        v.src=url;v.addEventListener('loadedmetadata',()=>{try{v.currentTime=t;}catch(e){}},{once:true});
-        setLoadProgress(1);
-        if(!userPaused)safePlay();   // 无缝换完整源，播放位置不跳；用户已暂停则不自动恢复
+        swapSrc(url,v.currentTime||0,()=>setLoadProgress(1));
+        setLoadProgress(1);   // 无缝换完整源，播放位置不跳；用户已暂停则不自动恢复
       },
-      onError:()=>{if(lastFocusVideo===msg&&!userPaused)host.innerHTML='<div class="empty-hint">❌ 播放失败</div>';}
+      onError:()=>{
+        // 绝不销毁播放器 DOM：否则点"继续"时按钮已不存在，表现为点击无效果
+        if(lastFocusVideo===msg)toast('视频加载失败，请点击重试');
+      },
+      onDone:()=>{
+        if(myGen!==streamGen)return;
+        streaming=false;
+        // 暂停恢复时若旧流刚收尾，自动补启新流，保证播放/下载不脱节
+        if(!userPaused&&!finished&&lastFocusVideo===msg&&!mediaCache.has(key)){
+          setTimeout(()=>{if(!userPaused&&!finished&&lastFocusVideo===msg&&!streaming)startStream();},80);
+        }
+      }
     });
   }
   const togglePlay=()=>{
     if(v.paused){
       userPaused=false;
-      if(mediaCache.has(key)){v.src=mediaCache.get(key);setLoadProgress(1);safePlay();}
-      else if(finished){safePlay();}
-      else{startStream();if(!started)safePlay();}
+      if(mediaCache.has(key)){v.src=mediaCache.get(key);setLoadProgress(1);safePlay();return;}
+      if(finished){if(v.ended)try{v.currentTime=0;}catch(e){}safePlay();return;}
+      startStream();
+      if(v.src&&!v.ended)safePlay();   // 已有可播源且未到末尾：立即恢复；否则等下次换源自动续播
     }else{
       userPaused=true;v.pause();   // 暂停即停载，恢复时从已下字节续传
     }
@@ -1727,29 +1871,51 @@ async function shareMedia(msg,nameOverride){
 
 // ===== 媒体查看器 =====
 function openViewer(list,idx,mode,entity){viewerList=list;viewerIndex=idx;viewerMode=mode;viewerEntity=entity||currentEntity;renderViewer();el.viewer.classList.add('open');}
-// 预取相邻媒体：±2 的小缩略图（底部 5 图预览条秒切）+ ±1 的原图（切换即开）
-function prefetchAround(){
-  const mimeFor=d=>(d.video&&d.video.mimeType)||(d.document&&d.document.mimeType)||'video/mp4';
-  for(let off=-2;off<=2;off++){
-    const d=viewerList[viewerIndex+off];if(!d)continue;
-    const tk=getMediaKey(viewerEntity,d,'t');
-    if(!mediaCache.has(tk)){
-      const i=mediaInfo(d);
-      if(i&&(i.type==='video'||i.type==='gif'||i.type==='image')){
-        enqueueDownload(()=>client.downloadMedia(d,{thumb:'m'}),0).then(buf=>{
-          if(buf&&buf.length)mediaCache.set(tk,URL.createObjectURL(new Blob([buf],{type:'image/jpeg'})));
-        }).catch(()=>{});
+// 关键修复（左右切换要等全部缓冲完才流畅）：
+// 旧 prefetchAround 把相邻视频的「完整下载」塞进全局串行队列(priority 0)，而 streamHold 在播放期间
+// 只允许 priority 2 通过 —— 于是播放时预取被完全冻结，必须等当前视频 100% 下完才轮到相邻项，
+// 且每次切换重复入队、无去重。现改为：
+//   ① 缩略图 ±2 交给独立缩略图队列（renderViewerThumbs 已做，不受 streamHold 阻塞）；
+//   ② 相邻视频只预取前 768KB 原始字节（viewerHeads），不占全局锁，切换时直接复用起播、零重复下载；
+//   ③ 相邻图片独立下载并去重，不进视频串行锁。
+const viewerHeads=new Map();      // mediaKey -> {chunks,got}
+const viewerPrefetch=new Set();   // 'h'+key / 'i'+key 去重
+const PREFETCH_HEAD=768*1024;     // 相邻视频预取头部大小：秒切起播且能稳播数秒
+function prefetchVideoHead(msg,entity,key){
+  if(viewerPrefetch.has('h'+key)||viewerHeads.has(key)||mediaCache.has(key))return;
+  viewerPrefetch.add('h'+key);
+  (async()=>{
+    try{
+      const chunks=[];let got=0;
+      const iter=client.iterDownload({file:msg.media,requestSize:262144,msgData:[entity,msg.id]});
+      for await(const c of iter){
+        chunks.push(c);got+=c.length;
+        if(got>=PREFETCH_HEAD)break;
+        if(!el.viewer.classList.contains('open'))break;
       }
-    }
-    if(Math.abs(off)>1)continue;
+      try{await iter.close();}catch(e){}
+      if(chunks.length&&el.viewer.classList.contains('open')){
+        viewerHeads.set(key,{chunks,got});
+        while(viewerHeads.size>30)viewerHeads.delete(viewerHeads.keys().next().value);
+      }
+    }catch(e){}finally{viewerPrefetch.delete('h'+key);}
+  })();
+}
+function prefetchAround(){
+  if(!viewerList||!viewerEntity)return;
+  for(let off=-1;off<=1;off++){
+    const d=viewerList[viewerIndex+off];if(!d)continue;
     const k=getMediaKey(viewerEntity,d,'full');
     if(mediaCache.has(k))continue;
-    const i=mediaInfo(d);
-    if(i&&(i.type==='video'||i.type==='gif'||i.type==='image')){
-      // priority 0：预取任务让路给正在播放/观看的媒体
-      enqueueDownload(()=>client.downloadMedia(d),0).then(buf=>{
-        if(buf&&buf.length)mediaCache.set(k,URL.createObjectURL(new Blob([buf],{type:i.type==='image'?'image/jpeg':mimeFor(d)})));
-      }).catch(()=>{});
+    const i=mediaInfo(d);if(!i)continue;
+    if(i.type==='image'){
+      if(viewerPrefetch.has('i'+k))continue;
+      viewerPrefetch.add('i'+k);
+      client.downloadMedia(d).then(buf=>{
+        if(buf&&buf.length)mediaCache.set(k,URL.createObjectURL(new Blob([buf],{type:i.mime||'image/jpeg'})));
+      }).catch(()=>{}).finally(()=>viewerPrefetch.delete('i'+k));
+    }else if(i.type==='video'||i.type==='gif'){
+      prefetchVideoHead(d,viewerEntity,k);
     }
   }
 }
@@ -1797,24 +1963,37 @@ function renderViewer(){
   if(info&&(info.type==='video'||info.type==='gif')){
     el.viewerVideo.style.display='block';el.viewerVideo.controls=true;el.viewerVideo.muted=true;
     if(mediaCache.has(key)){el.viewerVideo.src=mediaCache.get(key);safePlay(el.viewerVideo);return;}
-    // 先快速拉缩略图作占位，切换瞬间即可看到画面
-    client.downloadMedia(msg,{thumb:'m'}).then(buf=>{if(buf&&buf.length&&myToken===viewerToken){el.viewerVideo.poster=URL.createObjectURL(new Blob([buf],{type:'image/jpeg'}));}}).catch(()=>{});
+    const tk=getMediaKey(viewerEntity,msg,'t');
+    if(mediaCache.has(tk))el.viewerVideo.poster=mediaCache.get(tk);
+    else client.downloadMedia(msg,{thumb:'m'}).then(buf=>{if(buf&&buf.length&&myToken===viewerToken){el.viewerVideo.poster=URL.createObjectURL(new Blob([buf],{type:'image/jpeg'}));}}).catch(()=>{});
     el.viewerCap.textContent='缓冲中…';
-    // 边下边播：头部到达先播，之后每 8MB 无缝换更大的源续播（恢复播放位置），全量完成换最终源
+    // 若相邻预取已拿到头部字节，直接复用起播（零重复下载，左右切换秒开）
+    const head=viewerHeads.get(key);
+    const initialChunks=head&&head.chunks&&head.chunks.length?head.chunks:null;
     let partialUrl=null;let started=false;
+    const swapSrc=(url,keep,resume)=>{
+      el.viewerVideo.src=url;
+      el.viewerVideo.addEventListener('loadedmetadata',()=>{
+        if(myToken!==viewerToken)return;
+        try{
+          const d=el.viewerVideo.duration;
+          el.viewerVideo.currentTime=isFinite(d)&&d>0.3?Math.max(0,Math.min(keep,d-0.25)):Math.max(0,keep);
+        }catch(e){}
+        if(resume)safePlay(el.viewerVideo);
+      },{once:true});
+    };
     const setPartial=(blob)=>{
       if(myToken!==viewerToken)return;
       const keep=el.viewerVideo.currentTime||0;
+      const resume=!started||!el.viewerVideo.paused||el.viewerVideo.ended;   // 用户手动暂停时不强行续播
       if(partialUrl)URL.revokeObjectURL(partialUrl);
       partialUrl=URL.createObjectURL(blob);
-      el.viewerVideo.src=partialUrl;
-      el.viewerVideo.addEventListener('loadedmetadata',()=>{try{el.viewerVideo.currentTime=keep;}catch(e){}},{once:true});
-      // 首次换源即起播；之后仅用户未暂停才续播
-      if(!started){started=true;safePlay(el.viewerVideo);}else if(!el.viewerVideo.paused){safePlay(el.viewerVideo);}
+      started=true;
+      swapSrc(partialUrl,keep,resume);
     };
-    // 准流式：头部到达即开播，不等整段下载；百分比实时显示
+    // 准流式：头部到达即开播，不等整段下载；换源时先 seek 再 play，避免短片循环
     streamVideo(msg,viewerEntity,{
-      headBytes:STREAM_HEAD,
+      headBytes:STREAM_HEAD,initialChunks,
       isStale:()=>{if(myToken!==viewerToken){try{el.viewerVideo.pause();}catch(e){}return true;}return false;},
       onProgress:(p)=>{if(myToken===viewerToken)el.viewerCap.textContent='缓冲中 '+Math.round(Math.min(1,p)*100)+'%';},
       onPartial:(blob)=>{setPartial(blob);if(myToken===viewerToken)el.viewerCap.textContent='';},
@@ -1823,11 +2002,10 @@ function renderViewer(){
         const url=URL.createObjectURL(blob);mediaCache.set(key,url);
         if(partialUrl){URL.revokeObjectURL(partialUrl);partialUrl=null;}
         const t=el.viewerVideo.currentTime||0;const muted=el.viewerVideo.muted;
-        el.viewerVideo.src=url;el.viewerVideo.muted=muted;
-        if(t>0)el.viewerVideo.addEventListener('loadedmetadata',()=>{try{el.viewerVideo.currentTime=t;}catch(e){}},{once:true});
+        const resume=!started||!el.viewerVideo.paused||el.viewerVideo.ended;
+        el.viewerVideo.muted=muted;
+        swapSrc(url,t,resume);
         el.viewerCap.textContent='';
-        // 无缝换完整源；若用户已用播放器控件暂停则不自动恢复播放
-        if(!started||!el.viewerVideo.paused)safePlay(el.viewerVideo);
       },
       onError:()=>{if(myToken===viewerToken)el.viewerCap.textContent='❌ 加载失败';}
     });
@@ -1845,7 +2023,7 @@ function renderViewer(){
   }
   prefetchAround();   // 每次切换后立刻预取相邻缩略图与原图，左右切换更跟手
 }
-function closeViewer(){el.viewer.classList.remove('open');try{el.viewerVideo.pause();el.viewerVideo.removeAttribute('src');}catch(e){}}
+function closeViewer(){++viewerToken;el.viewer.classList.remove('open');try{el.viewerVideo.pause();el.viewerVideo.removeAttribute('src');}catch(e){}}
 el.viewerClose.onclick=closeViewer;
 el.viewerPrev.onclick=()=>{if(viewerIndex>0){viewerIndex--;renderViewer();}};
 el.viewerNext.onclick=()=>{if(viewerIndex<viewerList.length-1){viewerIndex++;renderViewer();}};
@@ -2286,8 +2464,9 @@ async function onNewMessage(event){
   const msg=event.message;if(!msg||!msg.message&&!msg.media)return;
   const inThisChat=currentEntity&&msg.chat&&msg.chat.id===currentEntity.id;
   if(inThisChat){
-    const wasBottom=isAtBottom();
+    const wasBottom=isAtBottom();const myNav=chatNavToken;
     await appendMessage(msg,false);flushAlbum(false);
+    if(myNav!==chatNavToken||!currentEntity||currentEntity.id!==msg.chat.id)return;   // 渲染期间已切走
     if(wasBottom)el.messages.scrollTop=el.messages.scrollHeight; else newMsgCount++;
     refreshScrollBtn();
   }else{
@@ -2312,7 +2491,7 @@ function injectMobileCss(){
 }
 
 // ===== 返回（移动端）=====
-function backToSidebar(){currentEntity=null;document.body.classList.remove('chat-open');el.chatHeader.style.display='none';el.composer.style.display='none';el.messages.innerHTML='<div class="empty-hint">选择左侧对话开始聊天</div>';el.detailsContent.classList.remove('show');el.detailsPlaceholder.style.display='flex';el.details.classList.remove('mobile-open');}
+function backToSidebar(){++chatNavToken;saveChatSnapshot();currentEntity=null;document.body.classList.remove('chat-open');el.chatHeader.style.display='none';el.composer.style.display='none';el.messages.innerHTML='<div class="empty-hint">选择左侧对话开始聊天</div>';el.detailsContent.classList.remove('show');el.detailsPlaceholder.style.display='flex';el.details.classList.remove('mobile-open');}
 el.btnBack.onclick=backToSidebar;
 
 // ===== 主界面滑动/系统返回拦截：避免手机左右滑动手势误退出（弹窗确认/取消）=====
@@ -2371,7 +2550,7 @@ function nvFilteredMedia(){
 }
 let nvDir=1;
 const nvHeads=new Map();   // idx -> {chunks,got} 预取的视频头部原始字节，切换时秒开且零重复下载
-const NV_HEAD=128*1024;    // 相邻视频只预取 128KB（够起播），减少预载、把带宽留给当前播放
+const NV_HEAD=512*1024;    // 相邻视频预取 512KB（够起播且能稳播数秒，避免短片循环），切换即复用、零重复下载
 function openNetdiskViewer(idx){
   nvList=nvFilteredMedia();
   if(!nvList.length){toast('暂无图片或视频');return;}
