@@ -9,7 +9,8 @@
   "dependencies": {
     "buffer": "^6.0.3",
     "mp4box": "^0.5.2",
-    "telegram": "^2.22.2"
+    "telegram": "^2.22.2",
+    "big-integer": "^1.6.52"
   },
   "devDependencies": {
     "patch-package": "^8.0.1",
