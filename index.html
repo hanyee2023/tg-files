@@ -262,7 +262,8 @@
   .vp-icon svg{width:12px;height:12px;display:block;}   /* 播放/暂停用 SVG，与静音等图标风格统一 */
   .vp-ring{position:absolute;inset:-2px;pointer-events:none;}
   .vp-ring svg{width:100%;height:100%;}
-  .vp-ring .cp{stroke:var(--tg-blue);}   /* 蓝色加载/缓冲进度 */
+  .vp-ring .cp{stroke:#4aa8ff;}    /* 蓝色：已加载/下载进度 */
+  .vp-ring .cp2{stroke:#2fd06a;}   /* 绿色：已播放进度（覆盖在蓝环上） */
   .vp-time{font-variant-numeric:tabular-nums;text-shadow:0 1px 2px rgba(0,0,0,.7);font-size:12px;}
   .vp-right{margin-left:auto;padding-right:14px;flex:0 0 auto;display:flex;align-items:center;gap:8px;}
   .vp-mute{width:28px;height:28px;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.12);border-radius:50%;color:#fff;border:none;cursor:pointer;padding:0;}
@@ -286,8 +287,14 @@
   /* 媒体查看器：全屏完整显示，左右切换按钮固定在底部不遮挡媒体 */
   #viewer{position:fixed;inset:0;background:#000;z-index:220;display:none;}
   #viewer.open{display:flex;flex-direction:column;align-items:center;justify-content:center;}
-  #viewerMedia{max-width:100vw;max-height:calc(100vh - 130px);border-radius:0;object-fit:contain;}
-  #viewerVideo{max-width:100vw;max-height:calc(100vh - 130px);border-radius:0;object-fit:contain;}
+  #viewerMedia{max-width:100vw;max-height:calc(100vh - 150px);border-radius:0;object-fit:contain;}
+  #viewerVideo{max-width:100vw;max-height:calc(100vh - 150px);border-radius:0;object-fit:contain;}
+  #viewerVideoCtl{position:absolute;left:0;right:0;bottom:62px;display:none;align-items:center;gap:10px;padding:8px 14px;z-index:8;color:#fff;box-sizing:border-box;}
+  #viewerVideoCtl.show{display:flex;}
+  .vv-btn{width:36px;height:36px;flex:0 0 auto;border-radius:50%;background:rgba(255,255,255,.16);border:none;color:#fff;display:flex;align-items:center;justify-content:center;padding:0;cursor:pointer;}
+  .vv-btn svg{width:18px;height:18px;display:block;}
+  .vv-track{flex:1;min-width:0;height:22px;display:flex;align-items:center;position:relative;cursor:pointer;}
+  .vv-time{flex:0 0 auto;font-size:12px;min-width:52px;text-align:right;font-variant-numeric:tabular-nums;text-shadow:0 1px 3px rgba(0,0,0,.8);}
   #viewerBar{position:absolute;top:14px;left:0;right:0;display:flex;justify-content:space-between;padding:0 18px;z-index:7;}
   /* 底部：左切最左、右切最右，中间 5 个媒体缩略图（当前第 3 位，绿框标记） */
   #viewerNav{position:absolute;left:0;right:0;bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 12px;box-sizing:border-box;z-index:7;}
@@ -297,7 +304,7 @@
   .vt-cell{width:clamp(32px,10vw,46px);aspect-ratio:1/1;flex:0 0 auto;border-radius:6px;background:rgba(255,255,255,.1) center/cover no-repeat;border:2px solid transparent;box-sizing:border-box;opacity:.7;cursor:pointer;transition:opacity .12s,border-color .12s;display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,.55);font-size:11px;}
   .vt-cell.active{opacity:1;border-color:#2fd06a;box-shadow:0 0 0 1px rgba(47,208,106,.45);}
   .vt-cell.empty{background:transparent;cursor:default;opacity:0;pointer-events:none;}
-  #viewerCap{position:absolute;left:0;right:0;bottom:76px;color:#fff;font-size:13px;max-width:80vw;margin:0 auto;text-align:center;opacity:.85;z-index:7;}
+  #viewerCap{position:absolute;left:0;right:0;bottom:112px;color:#fff;font-size:13px;max-width:80vw;margin:0 auto;text-align:center;opacity:.85;z-index:7;}
   #viewerProgress{display:none !important;}
   .viewer-btn{width:42px;height:42px;border-radius:50%;background:rgba(255,255,255,.12);color:#fff;display:flex;align-items:center;justify-content:center;}
   .viewer-btn svg{width:22px;height:22px;}
@@ -842,7 +849,25 @@
       </div>
     </div>
     <img id="viewerMedia" alt="">
-    <video id="viewerVideo" controls style="display:none;object-fit:contain;"></video>
+    <video id="viewerVideo" playsinline style="display:none;object-fit:contain;"></video>
+    <div id="viewerVideoCtl">
+      <button class="vv-btn" id="vvPlay" title="播放/暂停">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path id="vvPlayIcon" d="M8 5v14l11-7z"/></svg>
+      </button>
+      <div class="vv-track" id="vvTrack">
+        <div class="cs-rail">
+          <div class="cs-loaded" id="vvLoaded"></div>
+          <div class="cs-played" id="vvPlayed"></div>
+        </div>
+      </div>
+      <div class="vv-time" id="vvTime">-0:00</div>
+      <button class="vv-btn" id="vvMute" title="静音">
+        <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M19 5a10 10 0 0 1 0 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line class="mute-slash" x1="3" y1="3" x2="21" y2="21" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+      </button>
+      <button class="vv-btn" id="vvFull" title="全屏播放">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+      </button>
+    </div>
     <div id="viewerNav">
       <button id="viewerPrev" title="上一张">‹</button>
       <div id="viewerThumbs"></div>
