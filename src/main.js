@@ -18,8 +18,9 @@ function sDel(k){ try{ window.localStorage.removeItem(k); }catch(e){} try{ docum
 
 // ===== 配置 =====
 // 版本标记：F12 控制台看这行日志即可确认部署是否更新（应与最新发布说明一致）
-const BUILD='V1.1';
-const BUILD_DETAIL='v2026.11.01.1 · 删除观影模式并入网盘全屏浏览 / 九宫格 / 链接识别 / 修复NotAllowedError / 分享直链';
+const BUILD='V1.2';
+const BUILD_TIME='2026.09.23.1';
+const BUILD_DETAIL='v2026.09.23.1 · 设置折叠/退出登录外移/版本条 · 网盘仅九宫格+全屏下载 · 对话媒体满宽 · 图片视频加载优化';
 console.log('[tg] build', BUILD, BUILD_DETAIL);
 // 配置三级回退：构建期环境变量(VITE_*) → 页面全局 window.__TG_CONFIG → localStorage/内存
 // 这样即便直接上传未带密钥的 dist，也能在登录卡片里填一次 API_ID/HASH/代理，免去反复重新打包
@@ -40,7 +41,16 @@ let PROXY_DOMAIN = _cfg.proxy||'';
 // 暴露配置状态到全局，供页面上的“屏显诊断”读取（无需 F12）
 function _syncCfg(){
   window.__CFG={build:BUILD, detail:BUILD_DETAIL, api:!!API_ID, hash:!!API_HASH, proxy:PROXY_DOMAIN||'(未设置)'};
-  try{ const t=document.getElementById('buildTag'); if(t)t.textContent=BUILD; }catch(e){}
+  try{
+    const t=document.getElementById('buildTag');
+    if(t){
+      const l=t.querySelector('.bt-left'), r=t.querySelector('.bt-right');
+      if(l&&r){
+        l.textContent=BUILD+' · '+BUILD_TIME;
+        r.textContent='代理 '+(PROXY_DOMAIN||'未设置');
+      }else if(!t.children.length){ t.textContent=BUILD; }
+    }
+  }catch(e){}
 }
 _syncCfg();
 // 设置栏底部可点击版本号（构建版本 + 配置状态），点击显示环境诊断（只读，不再弹输入框）
@@ -152,7 +162,6 @@ const _elRaw = {
   loginVerify: $('loginVerify'), loginBack: $('loginBack'), loginErr: $('loginErr'),
   mediaBrowser: $('mediaBrowser'), mediaBrowserGrid: $('mediaBrowserGrid'),
   mediaBrowserTitle: $('mediaBrowserTitle'), mediaBrowserClose: $('mediaBrowserClose'),
-  btnNetdiskView: $('btnNetdiskView'), btnMediaView: $('btnMediaView'),
   btnNetdiskMenu: $('btnNetdiskMenu'),
 };
 // 防御：HTML 中若缺失某元素，返回 no-op 桩而非 undefined/null，
@@ -175,7 +184,7 @@ let selfMe = null;
 const senderCache = new Map();
 const mediaCache = new Map();   // 媒体缓存：key -> blob URL（缩略图 / 完整视频）
 let lazyObserver = null;
-let netdiskView = 'list', currentNetdiskCat = 'all';
+let currentNetdiskCat = 'all';
 let mediaBrowserView = 'list', currentMediaBrowserType = 'video';
 let oldestId = null, loadingOlder = false;
 let lastFocusVideo = null;      // 当前正在播放/加载的视频消息，用于集中带宽
@@ -223,7 +232,7 @@ async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onErr
   // holdLock=false：网盘全屏浏览预取相邻项时并行下载，不占用/不阻塞全局视频串行锁
   if(holdLock)streamHold=true;
   try{
-    const iter=client.iterDownload({file:msg.media,requestSize:524288,msgData:[entity,msg.id]});
+    const iter=client.iterDownload({file:msg.media,requestSize:1048576,msgData:[entity,msg.id]});
     const chunks=[];let got=0;let nextSwap=headBytes;let stale=false;
     const info=mediaInfo(msg);const mime=(info&&info.mime)||'video/mp4';
     const total=info?info.size:0;
@@ -231,9 +240,10 @@ async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onErr
       if(isStale()){stale=true;try{await iter.close();}catch(e){}break;}
       chunks.push(chunk);got+=chunk.length;
       if(onProgress)onProgress(total?got/total:0,got);
-      // 头部到达先开播；之后每累计 STREAM_STEP 再换一次源（临近结尾不换，直接等全量）
+      // 头部到达先开播；之后按对数级步长换源（8MB → 16MB → 32MB…，临近结尾不换）。
+      // 旧实现每 8MB 就重建一次 Blob 并重载视频，大文件会换源上百次，越播越卡。
       if(got>=nextSwap&&total-got>262144){
-        nextSwap=got+STREAM_STEP;
+        nextSwap=got+Math.max(STREAM_STEP,got);
         if(onPartial)onPartial(new Blob(chunks,{type:mime}),got);
       }
     }
@@ -345,11 +355,8 @@ function netdiskCategory(msg){
   if(info.type==='video')return 'video';
   if(info.type==='image'||info.type==='gif')return 'image';   // GIF 归入图片（GIF 分类已移除）
   if(info.type==='audio')return 'audio';
-  const ext=(info.name.split('.').pop()||'').toLowerCase();
-  const docExts=['pdf','doc','docx','xls','xlsx','ppt','pptx','txt','md','csv','epub','pages','numbers','key'];
-  const fileExts=['apk','ipa','exe','dmg','deb','rpm','msi','app','xapk','zip','rar','7z','tar','gz','iso','bin'];
-  if(docExts.includes(ext))return 'document';
-  return 'file';   // 其余（含安装包/压缩包/未知类型）归入文件
+  // 文档（pdf/doc/xls/ppt/txt…）统一归入「文件」目录，不再单独设「文档」分类
+  return 'file';   // 其余（含安装包/压缩包/未知类型）也归入文件
 }
 // 网盘显示名：Telegram 不能直接改文件的真实文件名，用消息 caption 作为“重命名”后的名字
 function displayName(msg){
@@ -397,7 +404,7 @@ function ensureObserver(){
   if(lazyObserver)return;
   lazyObserver=new IntersectionObserver((entries)=>{
     for(const e of entries){if(e.isIntersecting){const node=e.target;lazyObserver.unobserve(node);if(node._thumbMsg)loadThumb(node,node._thumbMsg);}}
-  },{root:null,rootMargin:'300px'});
+  },{root:null,rootMargin:'600px'});
 }
 function applyThumb(node,url){
   const ph=node.querySelector('.lazy-ph');
@@ -405,7 +412,7 @@ function applyThumb(node,url){
   else {node.style.backgroundImage=`url(${url})`;node.style.backgroundSize='cover';node.style.backgroundPosition='center';}
   // 注意：不要在这里用自然宽高比覆盖 aspect-ratio，否则会破坏网盘正方形封面 / 列表布局的既定比例
 }
-// 从完整视频中提取首帧（用于没有服务端缩略图的视频，如本应用早期发送的文件型视频）
+// 从完整视频中提取首帧（保留工具函数；为避免拖慢加载，缩略图流程已不再下载整段视频）
 function extractFirstFrame(buf,mime){
   return new Promise((resolve)=>{
     try{
@@ -419,41 +426,90 @@ function extractFirstFrame(buf,mime){
     }catch(e){resolve(null);}
   });
 }
-async function loadThumb(node,msg){
+
+// ===== 缩略图加载队列 =====
+// 旧实现：每个可见卡片各自并发下载，且失败后会「下载整段视频」再截首帧 —— 几十个卡片同时抢带宽，
+// Telegram 限流后大量缩略图永久变灰、滚动也加载不出来。
+// 新实现：统一队列 + 并发上限 4 + 失败延迟重试一次；视频只取服务端缩略图（永不下载整段）。
+const thumbQueue=[];
+let thumbRunning=0;
+const THUMB_CONC=4;
+const thumbWaiters=new Map();   // key -> [node]
+const thumbFailed=new Set();
+const thumbCacheKeys=[];
+function cacheThumb(key,url){
+  mediaCache.set(key,url);
+  if(!thumbCacheKeys.includes(key))thumbCacheKeys.push(key);
+  while(thumbCacheKeys.length>600){
+    const k=thumbCacheKeys.shift();
+    const old=mediaCache.get(k);
+    if(old){try{URL.revokeObjectURL(old);}catch(e){}mediaCache.delete(k);}
+  }
+}
+function withTimeout(p,ms){
+  return Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(new Error('thumb timeout')),ms))]);
+}
+function loadThumb(node,msg){
+  if(!node||!msg)return;
   const info=mediaInfo(msg); if(!info)return;
   const entity=(node._entity||currentEntity);
-  const key=(node._cacheKey||(getMediaKey(entity,msg,'thumb')));
+  if(!entity){setThumbFallback(node,info);return;}
+  const key=getMediaKey(entity,msg,'t');
   if(mediaCache.has(key)){applyThumb(node,mediaCache.get(key));return;}
-  let url=null;
-  // Telegram 的 downloadMedia 只接受数字索引或尺寸字符串（'s','m','x','y'），不接受 thumb:true
-  const thumbSizes=['m','x','s','y',0];
-  try{
-    if(info.type==='image'){
-      // 优先缩略图 'm'/'x'，失败则下载原图兜底
-      for(const opt of thumbSizes){
-        try{const buf=await client.downloadMedia(msg,{thumb:opt});if(buf&&buf.length){url=URL.createObjectURL(new Blob([buf],{type:'image/jpeg'}));break;}}catch(e){}
-      }
-      if(!url){try{const buf=await client.downloadMedia(msg);if(buf&&buf.length)url=URL.createObjectURL(new Blob([buf],{type:info.mime||'image/jpeg'}));}catch(e){}}
-    }else if(info.type==='video'){
-      // 1) 服务端缩略图即首帧（Telegram 为多数视频生成）
-      for(const opt of thumbSizes){
-        try{const buf=await client.downloadMedia(msg,{thumb:opt});if(buf&&buf.length){url=URL.createObjectURL(new Blob([buf],{type:'image/jpeg'}));break;}}catch(e){}
-      }
-      // 2) 仍无缩略图时：仅对小视频尝试下载并提取首帧，避免大视频长时间卡死
-      if(!url && info.size && info.size < 30*1024*1024){
-        try{
-          const fb=await Promise.race([client.downloadMedia(msg),new Promise((_,rej)=>setTimeout(()=>rej(new Error('thumb timeout')),10000))]);
-          if(fb&&fb.length)url=await extractFirstFrame(fb,info.mime);
-        }catch(e){}
-      }
-    }else if(info.type==='gif'){
-      for(const opt of thumbSizes){
-        try{const buf=await client.downloadMedia(msg,{thumb:opt});if(buf&&buf.length){url=URL.createObjectURL(new Blob([buf],{type:'image/jpeg'}));break;}}catch(e){}
-      }
-    }
-  }catch(e){}
-  if(url){mediaCache.set(key,url);applyThumb(node,url);}
-  else setThumbFallback(node,info);
+  if(thumbFailed.has(key)){setThumbFallback(node,info);return;}
+  let arr=thumbWaiters.get(key);
+  if(arr){ arr.push(node); return; }
+  arr=[node];thumbWaiters.set(key,arr);
+  thumbQueue.push({key,msg,entity,info,retried:false});
+  pumpThumbQueue();
+}
+async function fetchThumb(task){
+  const {msg,info}=task;
+  // 只取 Telegram 现成缩略图（'m' 约 320px 足够九宫格/聊天气泡），失败再试 'x'
+  for(const opt of ['m','x']){
+    try{
+      const buf=await withTimeout(client.downloadMedia(msg,{thumb:opt}),12000);
+      if(buf&&buf.length)return URL.createObjectURL(new Blob([buf],{type:'image/jpeg'}));
+    }catch(e){ /* 继续下一个尺寸 */ }
+  }
+  // 图片：缩略图都失败时下载原图兜底；视频绝不下载整段（这是之前卡顿/变灰的主因）
+  if(info.type==='image'||info.type==='gif'){
+    try{
+      const buf=await withTimeout(client.downloadMedia(msg),20000);
+      if(buf&&buf.length)return URL.createObjectURL(new Blob([buf],{type:info.mime||'image/jpeg'}));
+    }catch(e){}
+  }
+  return null;
+}
+function settleThumb(task,url){
+  const arr=thumbWaiters.get(task.key)||[];
+  if(url){
+    cacheThumb(task.key,url);
+    for(const n of arr){ if(n&&n.isConnected)applyThumb(n,url); }
+    thumbWaiters.delete(task.key);
+  }else if(!task.retried){
+    // 首次失败：5 秒后重试一次（多为瞬时限流/网络抖动），期间保留等待节点
+    task.retried=true;
+    setTimeout(()=>{thumbQueue.push(task);pumpThumbQueue();},5000);
+  }else{
+    thumbFailed.add(task.key);
+    for(const n of arr){ if(n&&n.isConnected)setThumbFallback(n,task.info); }
+    thumbWaiters.delete(task.key);
+  }
+}
+function pumpThumbQueue(){
+  while(thumbRunning<THUMB_CONC&&thumbQueue.length){
+    const task=thumbQueue.shift();
+    thumbRunning++;
+    fetchThumb(task).then(url=>{
+      settleThumb(task,url);
+    }).catch(()=>{
+      settleThumb(task,null);
+    }).then(()=>{
+      thumbRunning--;
+      pumpThumbQueue();
+    });
+  }
 }
 
 // ===== 认证 =====
@@ -1082,6 +1138,7 @@ async function renderItem(items, prepend){
   // 被 loadMessages 的单条 try/catch 吞掉 → 整条文字消息被静默跳过
   const info0=items.length===1?mediaInfo(items[0]):null;
   const hasMedia=items.length>1||info0!=null;
+  if(hasMedia)bubble.classList.add('has-media');
   if(hasMedia){
     const media=document.createElement('div');media.className='msg-media'+(items.length>1?' album':'');
     if(items.length===1){
@@ -1390,7 +1447,7 @@ async function downloadMedia(msg,nameOverride,entityOverride){
     const entity=entityOverride||currentEntity||msg.chat||netdiskChannel;
     setDl(0,'开始下载：'+name);
     const chunks=[];let got=0;const total=info?info.size:0;
-    const iter=client.iterDownload({file:msg.media,requestSize:524288,msgData:[entity,msg.id]});
+    const iter=client.iterDownload({file:msg.media,requestSize:1048576,msgData:[entity,msg.id]});
     for await(const chunk of iter){
       if(state.cancel){try{await iter.close();}catch(e){}cancelDl();return;}
       chunks.push(chunk);got+=chunk.length;setDl(total?got/total*100:0,name);
@@ -1675,6 +1732,15 @@ const chkDark=document.getElementById('chkDark');
 if(chkDark)chkDark.onchange=()=>{sSet('tg_theme',chkDark.checked?'dark':'light');applyTheme();};
 const chkAutoOpen=document.getElementById('chkAutoOpen');
 if(chkAutoOpen){ chkAutoOpen.checked=(sGet('tg_autoopen')==='1'); chkAutoOpen.onchange=()=>sSet('tg_autoopen',chkAutoOpen.checked?'1':'0'); }
+// 外观分组：默认折叠，点击标题展开/收起
+(function bindAppearanceFold(){
+  const title=document.getElementById('secAppearance'), body=document.getElementById('appearanceBody');
+  if(!title||!body)return;
+  title.onclick=()=>{
+    const collapsed=body.classList.toggle('collapsed');
+    title.classList.toggle('open',!collapsed);
+  };
+})();
 // 账号头部已移入 panel-body 内随内容滚动，无需固定/紧凑化
 document.querySelectorAll('.bg-swatch').forEach(s=>s.onclick=()=>{sSet('tg_chat_bg',JSON.stringify({type:'color',value:s.dataset.bg}));applyChatBg();});
 el.btnBgImage.onclick=()=>el.bgFileInput.click();
@@ -1682,7 +1748,20 @@ el.bgFileInput.onchange=async(e)=>{const f=e.target.files[0];if(!f)return;const 
 el.btnBgReset.onclick=()=>{sDel('tg_chat_bg');applyChatBg();};
 const btnErrClear=document.getElementById('btnErrClear');
 if(btnErrClear)btnErrClear.onclick=()=>{const l=document.getElementById('errReportList');if(l)l.innerHTML='';window.__errLog=[];const b=document.getElementById('errBadge');if(b)b.style.display='none';};
-el.btnLogout.onclick=()=>{if(confirm('退出登录将清除本地登录态')){sDel('tg_session');sDel('tg_self');location.reload();}};
+const btnErrCopy=document.getElementById('btnErrCopy');
+if(btnErrCopy)btnErrCopy.onclick=async()=>{
+  const logs=(window.__errLog||[]);
+  const cfg=window.__CFG||{};
+  let text='[构建] '+BUILD+' · '+BUILD_TIME
+    +'\n[代理] '+(PROXY_DOMAIN||'未设置')
+    +'\n[导出时间] '+new Date().toLocaleString()
+    +'\n[UA] '+navigator.userAgent+'\n';
+  if(!logs.length)text+='\n（暂无错误记录）';
+  logs.forEach((l,i)=>{text+='\n['+(i+1)+'] '+l.ts+' '+l.title+'\n'+(l.detail||'')+'\n';});
+  const ok=await copyText(text);
+  toast(ok?('已复制 '+(logs.length?logs.length+' 条错误日志':'当前状态')):'复制失败，请长按日志手动复制');
+};
+el.btnLogout.onclick=(e)=>{if(e&&e.stopPropagation)e.stopPropagation();if(confirm('退出登录将清除本地登录态')){sDel('tg_session');sDel('tg_self');location.reload();}};
 
 // ===== 网盘（全屏）=====
 function fillNetdiskSelect(){
@@ -1742,17 +1821,37 @@ function getNetdiskFiltered(cat){
   if(q)list=list.filter(m=>displayName(m).toLowerCase().includes(q));
   return list;
 }
-// 长按底部编辑栏（九宫格卡片）
-function showNkSheet(msg){
-  const s=$('nkActionSheet');if(!s)return;
-  const info=mediaInfo(msg);
-  $('nkSheetTitle').textContent=displayName(msg)+' · '+(info?fmtSize(info.size):'');
-  const box=$('nkSheetActions');box.innerHTML='';
-  const acts=[['下载',()=>downloadMedia(msg,displayName(msg),netdiskChannel)],['重命名',()=>renameItem(msg)],['分享',()=>shareMedia(msg,displayName(msg))],['删除',()=>deleteNetdiskItem(msg)]];
-  acts.forEach(([label,fn])=>{const b=document.createElement('button');b.textContent=label;if(label==='删除')b.className='danger';b.onclick=()=>{s.classList.remove('open');fn();};box.appendChild(b);});
-  s.onclick=(e)=>{if(e.target===s)s.classList.remove('open');};
-  $('nkSheetCancel').onclick=()=>s.classList.remove('open');
-  s.classList.add('open');
+// 长按：贴近卡片的简易操作气泡（不再用底部弹层）
+let nkPopDown=null;
+function closeNkPop(){
+  const p=$('nkPop'); if(p)p.classList.remove('open');
+  if(nkPopDown){document.removeEventListener('pointerdown',nkPopDown,true);nkPopDown=null;}
+}
+function showNkSheet(msg,anchor){
+  const p=$('nkPop'); if(!p)return;
+  closeNkPop();
+  p.innerHTML='';
+  const acts=[['下载',()=>downloadMedia(msg,displayName(msg),netdiskChannel),false],
+              ['重命名',()=>renameItem(msg),false],
+              ['分享',()=>shareMedia(msg,displayName(msg)),false],
+              ['删除',()=>deleteNetdiskItem(msg),true]];
+  acts.forEach(([label,fn,danger])=>{
+    const b=document.createElement('button');b.textContent=label;if(danger)b.className='danger';
+    b.onclick=(ev)=>{ev.stopPropagation();closeNkPop();fn();};
+    p.appendChild(b);
+  });
+  p.classList.add('open');
+  // 定位到卡片附近：优先显示在卡片上方，空间不足则显示在下方，左右不超出屏幕
+  const card=anchor&&anchor.closest?anchor.closest('.nk-card'):null;
+  const r=(card||anchor||{left:innerWidth/2,top:innerHeight/2,width:0,height:0,bottom:innerHeight/2}).getBoundingClientRect();
+  const w=p.offsetWidth,h=p.offsetHeight;
+  let left=Math.round(Math.min(Math.max(8,r.left+r.width/2-w/2),innerWidth-w-8));
+  let top=Math.round(r.top-h-10);
+  if(top<8)top=Math.max(8,Math.min(Math.round(r.bottom+10),innerHeight-h-8));
+  p.style.left=left+'px';p.style.top=top+'px';
+  // 点按空白处关闭（capture，避免被卡片点击拦截）
+  nkPopDown=(ev)=>{if(ev.target.closest('#nkPop'))return;closeNkPop();};
+  document.addEventListener('pointerdown',nkPopDown,true);
 }
 function bindCardLongPress(card,msg){
   let timer=null,sx=0,sy=0;
@@ -1760,7 +1859,7 @@ function bindCardLongPress(card,msg){
   card._longPressed=false;
   card.addEventListener('touchstart',e=>{
     const t=e.touches[0];sx=t.clientX;sy=t.clientY;
-    timer=setTimeout(()=>{timer=null;card._longPressed=true;showNkSheet(msg);},500);
+    timer=setTimeout(()=>{timer=null;card._longPressed=true;showNkSheet(msg,card);},500);
   },{passive:true});
   card.addEventListener('touchmove',e=>{
     const t=e.touches[0];
@@ -1768,7 +1867,7 @@ function bindCardLongPress(card,msg){
   },{passive:true});
   card.addEventListener('touchend',clear,{passive:true});
   card.addEventListener('touchcancel',clear,{passive:true});
-  card.oncontextmenu=e=>{e.preventDefault();showNkSheet(msg);};
+  card.oncontextmenu=e=>{e.preventDefault();showNkSheet(msg,card);};
 }
 function observeNkThumb(node,msg){
   if(!('IntersectionObserver'in window)){loadThumb(node,msg);return;}
@@ -1780,7 +1879,7 @@ function observeNkThumb(node,msg){
           loadThumb(t,t._thumbMsg);
         }
       }
-    },{root:el.netdiskGrid,rootMargin:'240px 0px'});
+    },{root:el.netdiskGrid,rootMargin:'800px 0px'});
   }
   nkThumbObserver.observe(node);
 }
@@ -1811,67 +1910,26 @@ function appendNkGridCards(list,start,end){
   el.netdiskGrid.appendChild(frag);
 }
 function renderNetdisk(cat){
+  closeNkPop();
   if(nkThumbObserver)nkThumbObserver.disconnect();
   const q=($('netdiskSearchInput').value||'').trim().toLowerCase();
   const list=getNetdiskFiltered(cat);
   netdiskRenderedList=list;
   netdiskNvMap=new Map(nvFilteredMedia().map((m,i)=>[m.id,i]));
   el.netdiskGrid.innerHTML='';
-  el.netdiskGrid.className=netdiskView==='grid'?'grid-mode':'list-mode';
+  el.netdiskGrid.className='grid-mode';
   if(!list.length){el.netdiskGrid.innerHTML='<div class="empty-hint">'+(q?'未找到匹配的文件':'暂无文件')+'</div>';return;}
-  if(netdiskView==='grid'){
-    nvRenderLimit=150;
-    appendNkGridCards(list,0,nvRenderLimit);
-    return;   // 九宫格不显示日期分隔
-  }
-  // 列表模式：按天分组显示“xx年xx月xx日”
-  let lastDayKey='';
-  list.forEach((msg)=>{
-    const info=mediaInfo(msg);
-    const name=displayName(msg);
-    const dayKey=dayKeyOf(msg.date);
-    if(dayKey && dayKey!==lastDayKey){
-      const sep=document.createElement('div');sep.className='date-sep';sep.innerHTML=`<span>${dayLabel(msg.date)}</span>`;
-      el.netdiskGrid.appendChild(sep);
-      lastDayKey=dayKey;
-    }
-    const more=document.createElement('button');more.className='nk-act';more.textContent='⋯';more.title='更多';
-    more.onclick=(ev)=>{ev.stopPropagation();openCardMenu(more,msg);};
-    const row=document.createElement('div');row.className='nk-row';
-    const th=document.createElement('div');th.className='nk-thumb sm';
-    th._thumbMsg=msg;th._cacheKey=netdiskChannel.id+':'+msg.id;th._entity=netdiskChannel;
-    if(info.type==='video')th.classList.add('play');else if(info.type!=='image'&&info.type!=='gif')th.innerHTML=ICONS.file;
-    const meta=document.createElement('div');meta.className='nk-meta';
-    meta.innerHTML=`<div class="nk-name">${escapeHtml(name)}</div><div class="nk-sub">${info.type} · ${fmtSize(info.size)}</div>`;
-    row.append(th,meta,more);row.onclick=()=>netdiskOpenItem(msg);
-    el.netdiskGrid.appendChild(row);
-    loadThumb(th,msg);
-  });
+  // 仅九宫格；不显示日期分隔。首批 60 张，滚动时继续追加
+  nvRenderLimit=Math.min(list.length,60);
+  appendNkGridCards(list,0,nvRenderLimit);
 }
-// 列表「⋯」弹出菜单：下载 / 重命名 / 分享 / 删除
-function openCardMenu(anchor,msg){
-  const menu=$('nkCardMenu');menu.innerHTML='';
-  const acts=[['下载',()=>downloadMedia(msg,displayName(msg),netdiskChannel)],['重命名',()=>renameItem(msg)],['分享',()=>shareMedia(msg,displayName(msg))],['删除',()=>deleteNetdiskItem(msg)]];
-  acts.forEach(([label,fn])=>{const b=document.createElement('button');b.textContent=label;if(label==='删除')b.className='danger';b.onclick=()=>{menu.classList.remove('open');fn();};menu.appendChild(b);});
-  const r=anchor.getBoundingClientRect();
-  menu.style.top=Math.min(r.bottom+6,innerHeight-170)+'px';
-  menu.style.left=Math.max(8,Math.min(r.left,innerWidth-162))+'px';
-  menu.classList.add('open');
-}
-document.addEventListener('click',e=>{ if(!e.target.closest('.card-menu')&&!e.target.closest('.nk-act')){const m=$('nkCardMenu');if(m)m.classList.remove('open');} });
-// 九宫格视图切换 + 滚动分批加载
-netdiskView=sGet('tg_netdisk_view')==='grid'?'grid':'list';
-$('btnNetdiskView').onclick=()=>{
-  netdiskView=netdiskView==='grid'?'list':'grid';
-  sSet('tg_netdisk_view',netdiskView);
-  $('btnNetdiskView').title=netdiskView==='grid'?'切换为列表':'切换为九宫格';
-  renderNetdisk(currentNetdiskCat);
-};
+// 滚动分批加载（九宫格）
 el.netdiskGrid.addEventListener('scroll',()=>{
-  if(netdiskView!=='grid'||nvRenderLimit>=netdiskRenderedList.length)return;
+  closeNkPop();
+  if(nvRenderLimit>=netdiskRenderedList.length)return;
   const g=el.netdiskGrid;
-  if(g.scrollTop+g.clientHeight>=g.scrollHeight-300){
-    const from=nvRenderLimit;nvRenderLimit=Math.min(netdiskRenderedList.length,from+150);
+  if(g.scrollTop+g.clientHeight>=g.scrollHeight-600){
+    const from=nvRenderLimit;nvRenderLimit=Math.min(netdiskRenderedList.length,from+60);
     appendNkGridCards(netdiskRenderedList,from,nvRenderLimit);
   }
 });
@@ -1949,10 +2007,13 @@ function installSwipeGuard(){
   window.addEventListener('popstate',()=>{
     // 已打开浮层时，先用返回手势关闭浮层（消耗一次返回），不再弹退出确认
     const closeIf=(sel)=>{const n=document.querySelector(sel);if(n&&n.classList.contains('open')){n.classList.remove('open');history.pushState({tgGuard:true},'',location.href);return true;}return false;};
+    const nkPopEl=document.getElementById('nkPop');
+    if(nkPopEl&&nkPopEl.classList.contains('open')){closeNkPop();history.pushState({tgGuard:true},'',location.href);return;}
+    const nvEl=document.getElementById('netdiskViewer');
+    if(nvEl&&nvEl.classList.contains('open')){closeNetdiskViewer();history.pushState({tgGuard:true},'',location.href);return;}
+    const vwEl=document.getElementById('viewer');
+    if(vwEl&&vwEl.classList.contains('open')){closeViewer();history.pushState({tgGuard:true},'',location.href);return;}
     if(closeIf('#tgLinkModal'))return;
-    if(closeIf('#nkActionSheet'))return;
-    if(closeIf('#netdiskViewer'))return;
-    if(closeIf('#viewer'))return;
     if(closeIf('#profilePanel'))return;
     if(closeIf('#settings'))return;
     if(closeIf('#mediaBrowser'))return;
@@ -1984,11 +2045,14 @@ function nvFilteredMedia(){
   if(q)list=list.filter(m=>displayName(m).toLowerCase().includes(q));
   return list.filter(m=>{const i=mediaInfo(m);return i&&(i.type==='image'||i.type==='video'||i.type==='gif');});
 }
+let nvDir=1;
+const nvHeads=new Map();   // idx -> {blob,mime} 预先下好的视频头部，切换时秒开
+const NV_HEAD=1024*1024;
 function openNetdiskViewer(idx){
   nvList=nvFilteredMedia();
   if(!nvList.length){toast('暂无图片或视频');return;}
   nvIndex=Math.max(0,Math.min(idx,nvList.length-1));
-  nvEntity=netdiskChannel;
+  nvEntity=netdiskChannel;nvDir=1;
   $('netdiskViewer').classList.add('open');
   nvRender();
 }
@@ -1996,14 +2060,14 @@ function closeNetdiskViewer(){
   $('netdiskViewer').classList.remove('open');
   nvNodes.forEach(nd=>{if(nd.video){try{nd.video.pause();nd.video.removeAttribute('src');nd.video.load();}catch(e){}}});
   $('nvStage').innerHTML='';
-  nvNodes=new Map();nvPrefetch=new Set();nvList=[];
+  nvNodes=new Map();nvPrefetch=new Set();nvList=[];nvHeads.clear();nvDir=1;
 }
 function ensureNvNode(idx){
   let nd=nvNodes.get(idx);
   if(nd)return nd;
   const node=document.createElement('div');node.className='nv-item';node.style.display='none';
   $('nvStage').appendChild(node);
-  nd={node,idx,img:null,video:null,url:null,full:false,loadRatio:0,type:null,seeking:null};
+  nd={node,idx,img:null,video:null,url:null,full:false,loading:false,loadRatio:0,type:null,seeking:null};
   nvNodes.set(idx,nd);
   return nd;
 }
@@ -2012,7 +2076,9 @@ function pruneNvNodes(){
     if(Math.abs(idx-nvIndex)>3){
       if(nd.video){try{nd.video.pause();nd.video.removeAttribute('src');nd.video.load();}catch(e){}}
       if(nd.node.parentNode)nd.node.parentNode.removeChild(nd.node);
-      nvNodes.delete(idx);nvPrefetch.delete(idx);
+      nvNodes.delete(idx);
+      nvPrefetch.delete('h'+idx);nvPrefetch.delete('i'+idx);
+      nvHeads.delete(idx);
     }
   }
 }
@@ -2030,46 +2096,109 @@ function applyNvSrc(nd,url,complete){
       if(dur&&target>dur)target=Math.max(0,dur-0.1);
       if(target>0.05)v.currentTime=target;
     }catch(e){}
-    if(nd.idx===nvIndex)v.play().catch(()=>{});
+    if(nd.idx===nvIndex&&!v.__userPaused)v.play().catch(()=>{});
   };
   v.addEventListener('loadedmetadata',restore,{once:true});
   v.src=url;
 }
+// 预取相邻项：图片直接下原图缓存；视频只下前 1MB 头部（用于切换瞬间起播），不下载整段
+function nvPrefetchItem(idx){
+  if(idx<0||idx>=nvList.length)return;
+  const msg=nvList[idx];if(!msg)return;
+  const info=mediaInfo(msg);if(!info)return;
+  const key=getMediaKey(nvEntity,msg,'full');
+  if(mediaCache.has(key))return;
+  if(info.type==='image'||info.type==='gif'){
+    if(nvPrefetch.has('i'+idx))return;
+    nvPrefetch.add('i'+idx);
+    client.downloadMedia(msg).then(buf=>{
+      if(!buf||!buf.length||mediaCache.has(key))return;
+      const u=URL.createObjectURL(new Blob([buf],{type:info.mime||'image/jpeg'}));
+      mediaCache.set(key,u);
+    }).catch(()=>{});
+    return;
+  }
+  if(info.type!=='video')return;
+  if(nvPrefetch.has('h'+idx)||nvHeads.has(idx))return;
+  nvPrefetch.add('h'+idx);nvHeads.set(idx,null);
+  (async()=>{
+    try{
+      const chunks=[];let got=0;
+      const iter=client.iterDownload({file:msg.media,requestSize:1048576,msgData:[nvEntity,msg.id]});
+      for await(const c of iter){
+        chunks.push(c);got+=c.length;
+        if(got>=NV_HEAD)break;
+        if(idx!==nvIndex&&!nvList[idx])break;
+      }
+      try{await iter.close();}catch(e){}
+      if(chunks.length&&nvList[idx]&&$('netdiskViewer').classList.contains('open'))nvHeads.set(idx,{blob:new Blob(chunks,{type:info.mime||'video/mp4'})});
+      else nvHeads.delete(idx);
+    }catch(e){nvHeads.delete(idx);}
+  })();
+}
 function nvLoad(idx,nd){
-  if(!nd||nvPrefetch.has(idx))return;
-  nvPrefetch.add(idx);
+  if(!nd)return;
   const msg=nvList[idx];if(!msg)return;
   const info=mediaInfo(msg);const mime=(info&&info.mime)||'video/mp4';
   const key=getMediaKey(nvEntity,msg,'full');
   const isVideo=info&&(info.type==='video'||info.type==='gif');
   const makeVideo=()=>{
+    if(nd.video)return nd.video;
     const v=document.createElement('video');v.className='nv-video';v.playsInline=true;v.muted=($('nvMute').dataset.muted!=='0');v.loop=true;v.preload='auto';
     v.addEventListener('timeupdate',()=>{if(idx===nvIndex)updateNvPlayed(v);});
     v.addEventListener('loadedmetadata',()=>{if(idx===nvIndex)updateNvPlayed(v);});
     nd.node.appendChild(v);nd.video=v;nd.type='video';return v;
   };
   if(mediaCache.has(key)){
-    const url=mediaCache.get(key);nd.full=true;nd.loadRatio=1;nd.url=url;
+    const url=mediaCache.get(key);nd.full=true;nd.loadRatio=1;nd.loading=false;
     if(isVideo){makeVideo();applyNvSrc(nd,url,true);}
-    else{const img=document.createElement('img');img.alt='图片';nd.node.appendChild(img);nd.img=img;nd.type='image';img.src=url;}
+    else{
+      if(!nd.img){nd.img=document.createElement('img');nd.img.alt='图片';nd.node.appendChild(nd.img);nd.type='image';}
+      nd.img.src=url;nd.url=url;
+    }
     if(idx===nvIndex)updateNvLoaded(1);
     return;
   }
+  if(nd.loading)return;   // 正在加载（含流式播放中），避免重复起流
   if(isVideo){
-    makeVideo();
+    makeVideo();nd.loading=true;
+    // 已有预取的头部：立即显示首帧并起播，随后由 streamVideo 从头流式续播
+    const h=nvHeads.get(idx);
+    let hb=512*1024;
+    if(h&&h.blob){try{applyNvSrc(nd,URL.createObjectURL(h.blob),false);nd.headSkip=NV_HEAD;hb=NV_HEAD;}catch(e){}}
     streamVideo(msg,nvEntity,{
-      holdLock:false,cacheKey:key,headBytes:512*1024,
-      isStale:()=>!nvNodes.has(idx),
+      holdLock:false,cacheKey:key,headBytes:hb,
+      // 关键修复：切走后立即中止旧视频的下载，带宽全部让给新选中的视频（此前 isStale 永远为 false，旧流一直抢带宽 → 切换很慢）
+      isStale:()=>idx!==nvIndex||!nvNodes.has(idx),
       onProgress:(p)=>{nd.loadRatio=p;if(idx===nvIndex)updateNvLoaded(p);},
-      onPartial:(blob)=>{applyNvSrc(nd,URL.createObjectURL(blob),false);},
-      onFull:()=>{nd.full=true;nd.loadRatio=1;const u=mediaCache.get(key)||nd.url;if(u)applyNvSrc(nd,u,true);if(idx===nvIndex)updateNvLoaded(1);}
+      onPartial:(blob,got)=>{
+        // 预取头部（1MB）已起播时，首个等量分片无需再换源（否则会重载一次、闪一下）
+        if(nd.headSkip&&got<=nd.headSkip)return;
+        nd.headSkip=0;
+        if(idx===nvIndex)applyNvSrc(nd,URL.createObjectURL(blob),false);
+      },
+      onFull:()=>{nd.full=true;nd.loadRatio=1;nd.loading=false;nd.retryCount=0;const u=mediaCache.get(key)||nd.url;if(u)applyNvSrc(nd,u,true);if(idx===nvIndex)updateNvLoaded(1);},
+      onError:()=>{
+        nd.loading=false;
+        // 网络抖动导致断流：仍停留在该项时 1.2 秒后自动重试一次，避免停在黑屏
+        if(idx===nvIndex&&(nd.retryCount||0)<1&&$('netdiskViewer').classList.contains('open')){
+          nd.retryCount=(nd.retryCount||0)+1;
+          setTimeout(()=>{if(idx===nvIndex&&$('netdiskViewer').classList.contains('open')){nd.loading=false;nvRender();}},1200);
+        }
+      }
     });
   }else{
-    const img=document.createElement('img');img.alt='图片';img.loading='lazy';nd.node.appendChild(img);nd.img=img;nd.type='image';
+    nd.loading=true;
+    if(!nd.img){nd.img=document.createElement('img');nd.img.alt='图片';nd.node.appendChild(nd.img);nd.img.__nd=nd;nd.type='image';}
+    const img=nd.img;nd.node.__nd=nd;
+    // 先用已缓存的小缩略图占位，切换瞬间即有画面
+    const tk=getMediaKey(nvEntity,msg,'t');
+    if(mediaCache.has(tk))img.src=mediaCache.get(tk);
     client.downloadMedia(msg).then(buf=>{
+      nd.loading=false;
       if(!nvNodes.has(idx)||!(buf&&buf.length))return;
       const u=URL.createObjectURL(new Blob([buf],{type:mime}));mediaCache.set(key,u);nd.full=true;nd.loadRatio=1;nd.url=u;img.src=u;
-    }).catch(()=>{img.alt='图片加载失败';});
+    }).catch(()=>{nd.loading=false;});
   }
 }
 function updateNvLoaded(p){
@@ -2089,7 +2218,9 @@ function nvRender(){
     const active=idx===nvIndex;
     nd.node.classList.toggle('active',active);
     nd.node.style.display=active?'flex':'none';
-    if(!active&&nd.video){try{nd.video.pause();}catch(e){}}
+    if(!active){
+      if(nd.video){try{nd.video.pause();}catch(e){} nd.loading=false;}   // 视频离开即停流，允许下次重新起流（旧流会因 isStale 自动关闭）；图片下载不重复起
+    }
   });
   nvLoad(nvIndex,cur);
   if(cur.video&&cur.url&&cur.video.paused)cur.video.play().catch(()=>{});
@@ -2099,14 +2230,17 @@ function nvRender(){
   $('nvCount').textContent=(nvIndex+1)+' / '+nvList.length;
   setTimeout(()=>{
     if(!$('netdiskViewer').classList.contains('open'))return;
-    [-1,1].forEach(dd=>{const i=nvIndex+dd;if(i>=0&&i<nvList.length)nvLoad(i,ensureNvNode(i));});
-  },180);
+    // 只预取相邻项（前进方向优先），不下载整段，保证当前视频带宽
+    nvPrefetchItem(nvIndex+nvDir);
+    nvPrefetchItem(nvIndex-nvDir);
+  },150);
   pruneNvNodes();
 }
 function nvMove(delta){
   const ni=nvIndex+delta;
   if(ni<0){toast('已经是第一张');return;}
   if(ni>=nvList.length){toast('已经是最后一张');return;}
+  nvDir=delta>0?1:-1;
   nvIndex=ni;nvRender();
 }
 (function bindNvSeek(){
@@ -2132,12 +2266,13 @@ function nvMove(delta){
   const c=$('netdiskViewer');if(!c)return;
   $('nvClose').onclick=closeNetdiskViewer;
   $('nvShare').onclick=()=>{const m=nvList[nvIndex];if(m)shareMedia(m,displayName(m));};
+  $('nvDownload').onclick=()=>{const m=nvList[nvIndex];if(m)downloadMedia(m,displayName(m),nvEntity||netdiskChannel);};
   const mute=$('nvMute');mute.dataset.muted='1';syncNvMute();
   mute.onclick=()=>{const m=mute.dataset.muted!=='0';mute.dataset.muted=m?'0':'1';nvNodes.forEach(nd=>{if(nd.video)nd.video.muted=m;});syncNvMute();};
   $('nvStage').addEventListener('click',e=>{
     if(e.target.closest('#nvSeek'))return;
     const v=e.target.closest('.nv-item.active video');
-    if(v){if(v.paused)v.play().catch(()=>{});else v.pause();}
+    if(v){if(v.paused){v.__userPaused=false;v.play().catch(()=>{});}else{v.__userPaused=true;v.pause();}}
   });
   let sy=null;
   c.addEventListener('touchstart',e=>{if(e.target.closest('#nvSeek'))return;sy=e.touches[0].clientY;},{passive:true});
