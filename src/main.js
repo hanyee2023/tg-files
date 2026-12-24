@@ -18,8 +18,9 @@ function sDel(k){ try{ window.localStorage.removeItem(k); }catch(e){} try{ docum
 
 // ===== 配置 =====
 // 版本标记：F12 控制台看这行日志即可确认部署是否更新（应与最新发布说明一致）
-const BUILD='v2026.10.29.4';
-console.log('[tg] build', BUILD, '· 修复观影模式换源跳回首帧(等元数据就绪再seek续播)+更早开播 / 静音状态强化 / 精简观影界面 / 设置头像区随页滚动+分组灰线');
+const BUILD='V1.1';
+const BUILD_DETAIL='v2026.11.01.1 · 删除观影模式并入网盘全屏浏览 / 九宫格 / 链接识别 / 修复NotAllowedError / 分享直链';
+console.log('[tg] build', BUILD, BUILD_DETAIL);
 // 配置三级回退：构建期环境变量(VITE_*) → 页面全局 window.__TG_CONFIG → localStorage/内存
 // 这样即便直接上传未带密钥的 dist，也能在登录卡片里填一次 API_ID/HASH/代理，免去反复重新打包
 function _readCfg(){
@@ -38,8 +39,8 @@ let API_HASH = _cfg.apiHash||'';
 let PROXY_DOMAIN = _cfg.proxy||'';
 // 暴露配置状态到全局，供页面上的“屏显诊断”读取（无需 F12）
 function _syncCfg(){
-  window.__CFG={build:BUILD, api:!!API_ID, hash:!!API_HASH, proxy:PROXY_DOMAIN||'(未设置)'};
-  try{ const t=document.getElementById('buildTag'); if(t)t.textContent='build '+BUILD+' · API:'+(API_ID?'✓':'✗')+' 代理:'+(PROXY_DOMAIN?PROXY_DOMAIN.slice(0,18):'未设'); }catch(e){}
+  window.__CFG={build:BUILD, detail:BUILD_DETAIL, api:!!API_ID, hash:!!API_HASH, proxy:PROXY_DOMAIN||'(未设置)'};
+  try{ const t=document.getElementById('buildTag'); if(t)t.textContent=BUILD; }catch(e){}
 }
 _syncCfg();
 // 设置栏底部可点击版本号（构建版本 + 配置状态），点击显示环境诊断（只读，不再弹输入框）
@@ -180,11 +181,13 @@ let oldestId = null, loadingOlder = false;
 let lastFocusVideo = null;      // 当前正在播放/加载的视频消息，用于集中带宽
 let pendingUnreadMark = null;   // 进入对话时待标记的已读锚点（{entity,maxId}），离开时统一 markAsRead
 let chatEnterUnread = 0;        // 进入当前对话前的未读数（用于定位未读起点）
-let cinemaList = [], cinemaIndex = 0, cinemaToken = 0;  // 观影模式：媒体列表 / 当前索引 / 防抖令牌
-let cinemaEntityRef = null;     // 观影模式独立片源实体（与网盘解耦）
-let cinemaNodes = new Map();    // 观影模式持久节点缓存：idx -> {node,img,video,blobUrl,loaded}
-let cinemaPrefetch = new Set(); // 已发起预取的 idx，避免重复下载
-let cinemaSeekRatio = null;     // 拖动进度条待跳转的比例（等缓冲到该位置后再 seek）
+// 网盘全屏浏览（上下滑）：持久节点缓存 + 相邻预取
+let nvList = [], nvIndex = 0, nvEntity = null;
+let nvNodes = new Map();        // idx -> {node,img,video,url,full,loadRatio,type,seeking}
+let nvPrefetch = new Set();
+let nvRenderLimit = 150;        // 九宫格分批渲染数量
+let netdiskRenderedList = [], netdiskNvMap = new Map();
+let nkThumbObserver = null;
 
 // ===== 视频下载串行化（同一时间只下载一条视频，集中带宽给正在播放的那条）=====
 let _dlRunning = false;
@@ -217,7 +220,7 @@ function _pumpDownloads(){
 const STREAM_HEAD=1.5*1024*1024;
 const STREAM_STEP=8*1024*1024;
 async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onError,holdLock=true,cacheKey=null,headBytes=STREAM_HEAD}={}){
-  // holdLock=false：观影模式预取相邻项时并行下载，不占用/不阻塞全局视频串行锁
+  // holdLock=false：网盘全屏浏览预取相邻项时并行下载，不占用/不阻塞全局视频串行锁
   if(holdLock)streamHold=true;
   try{
     const iter=client.iterDownload({file:msg.media,requestSize:524288,msgData:[entity,msg.id]});
@@ -269,6 +272,22 @@ const ICONS = {
   reply: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 17l-5-5 5-5"/><path d="M4 12h11a5 5 0 0 1 0 10h-3"/></svg>',
 };
 function escapeHtml(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+// 复制文本：优先 Clipboard API，权限被拒(NotAllowedError)时降级 execCommand，全程不抛未处理 Promise
+async function copyText(text){
+  try{
+    if(navigator.clipboard&&navigator.clipboard.writeText){
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  }catch(e){ console.warn('[tg] clipboard API 不可用，降级复制：',e&&e.name||e); }
+  try{
+    const ta=document.createElement('textarea');
+    ta.value=text;ta.style.cssText='position:fixed;left:-9999px;top:0;opacity:0;';
+    document.body.appendChild(ta);ta.focus();ta.select();
+    const ok=document.execCommand('copy');
+    ta.remove();return !!ok;
+  }catch(e){ return false; }
+}
 function getInitials(name){name=(name||'').trim();if(!name)return'?';const p=name.split(/\s+/);return (p[0]?.[0]||'')+(p[1]?.[0]||'');}
 const AVCOL=['#e17076','#7bc862','#65aadd','#a695e7','#ee7aae','#6ec9cb','#faa774'];
 function avatarBg(name){let h=0;for(const c of (name||''))h=(h*31+c.charCodeAt(0))>>>0;return AVCOL[h%AVCOL.length];}
@@ -553,7 +572,7 @@ function showEnvMissing(force){
     +'\n\n<button id="__envCopy" style="margin-top:10px;padding:5px 12px;background:#ffd479;color:#1b1b1f;border:0;border-radius:6px;">复制说明</button>'
     +'<button id="__envClose" style="margin-top:10px;margin-left:8px;padding:5px 12px;background:#333;color:#fff;border:0;border-radius:6px;">关闭</button>';
   const cp=document.getElementById('__envCopy');
-  if(cp)cp.onclick=()=>{try{navigator.clipboard.writeText(d.innerText);toast('已复制');}catch(_){}};
+  if(cp)cp.onclick=()=>{copyText(d.innerText).then(ok=>toast(ok?'已复制':'复制失败，请手动选择复制'));};
   const cl=document.getElementById('__envClose');
   if(cl)cl.onclick=()=>{d.remove();};
 }
@@ -577,7 +596,7 @@ function showConnectDiag(e){
     +'\n\n<button id="__diagCopy" style="margin-top:8px;padding:4px 10px;background:#ffb4ab;color:#1b1b1f;border:0;border-radius:6px;">复制完整错误</button> '
     +'<button id="__diagRetry" style="margin-top:8px;padding:4px 10px;background:#3a7afe;color:#fff;border:0;border-radius:6px;">重新连接</button>';
   const cp=document.getElementById('__diagCopy');
-  if(cp)cp.onclick=()=>{try{navigator.clipboard.writeText(d.innerText);toast('已复制');}catch(_){}};
+  if(cp)cp.onclick=()=>{copyText(d.innerText).then(ok=>toast(ok?'已复制':'复制失败，请手动选择复制'));};
   const rt=document.getElementById('__diagRetry');
   if(rt)rt.onclick=()=>{connAttempt=0;createClient(sGet('tg_session')||'');tryConnect();};
 }
@@ -733,7 +752,6 @@ async function loadDialogs(){
     currentDialogs=dialogs.map(d=>({entity:d.entity,name:chatName(d.entity),message:d.message,id:d.entity.id,date:d.message?.date,unread:d.unreadCount||0}));
     renderDialogs(currentDialogs);
     fillNetdiskSelect();   // 仅填充设置里的网盘频道下拉；主页保持聊天模式，网盘只从「设置 → 进入网盘」进入
-    fillCinemaSelect();    // 观影模式独立片源：对话+频道均可作为片源（与网盘解耦）
   }catch(e){toast('加载对话失败：'+e.message);}
 }
 function renderDialogs(list){
@@ -920,6 +938,123 @@ function flushAlbum(prepend){
   if(!items.length)return;
   renderItem(items, prepend);
 }
+// ===== 消息文本链接化：基于 Telegram entities + 正则兜底 =====
+function classifyLink(raw){
+  const s=String(raw||'').trim();
+  const inv=s.match(/t\.me\/(?:joinchat\/|\+)([A-Za-z0-9_-]+)/i);
+  if(inv)return {kind:'invite',hash:inv[1],url:'https://t.me/+'+inv[1]};
+  const u=s.match(/^(?:https?:\/\/)?(?:www\.)?t\.me\/(?:@)?([A-Za-z0-9_]+)(?:\/(\d+))?/i);
+  if(u)return {kind:'tg',username:u[1],msgId:u[2]||'',url:'https://t.me/'+u[1]+(u[2]?'/'+u[2]:'')};
+  if(/^https?:\/\//i.test(s))return {kind:'web',url:s};
+  return null;
+}
+function renderRichText(text,entities){
+  const src=String(text||'');
+  const cands=[];
+  const push=(start,end,label,href)=>{
+    if(start<0||end<=start||end>src.length)return;
+    cands.push({start,end,label:label||src.slice(start,end),href:href||src.slice(start,end)});
+  };
+  if(Array.isArray(entities)){
+    for(const en of entities){
+      const t=en&&en.className;
+      if(t==='MessageEntityUrl'||t==='MessageEntityTextUrl'||t==='MessageEntityMention'){
+        const o=en.offset||0,l=en.length||0;
+        const href=t==='MessageEntityTextUrl'?(en.url||''):src.slice(o,o+l);
+        if(href)push(o,o+l,src.slice(o,o+l),href);
+      }
+    }
+  }
+  // 正则兜底：t.me 链接、普通 http(s) 网址、@用户名（兼容老 WebView，不用后行断言）
+  const re=/(?:https?:\/\/)?(?:www\.)?t\.me\/(?:joinchat\/|\+|@)?[A-Za-z0-9_\/-]+|https?:\/\/[^\s<>"'）)]+|@[A-Za-z0-9_]{5,32}/gi;
+  let m;
+  while((m=re.exec(src))!==null){
+    if(m[0][0]==='@'&&m.index>0&&/[\w@]/.test(src[m.index-1]))continue;
+    if(cands.some(c=>m.index<c.end&&re.lastIndex>c.start))continue;
+    push(m.index,re.lastIndex);
+  }
+  cands.sort((a,b)=>a.start-b.start);
+  let html='',pos=0;
+  for(const c of cands){
+    if(c.start<pos)continue;
+    html+=escapeHtml(src.slice(pos,c.start));
+    const label=escapeHtml(c.label);
+    const href=String(c.href||'');
+    if(href[0]==='@'){
+      html+='<a href="#" class="msg-link" data-tguser="'+escapeHtml(href.slice(1))+'">'+label+'</a>';
+    }else{
+      const info=classifyLink(href);
+      if(info&&(info.kind==='tg'||info.kind==='invite')){
+        html+='<a href="#" class="msg-link" data-tglink="'+escapeHtml(info.url||href)+'">'+label+'</a>';
+      }else if(info&&info.kind==='web'){
+        html+='<a href="'+escapeHtml(href)+'" target="_blank" rel="noopener" class="msg-link">'+label+'</a>';
+      }else html+=label;
+    }
+    pos=c.end;
+  }
+  return html+escapeHtml(src.slice(pos));
+}
+// 应用内链接操作弹窗
+function showTgLinkModal({title,sub,avatarHtml,buttons}){
+  const m=document.getElementById('tgLinkModal');if(!m)return;
+  document.getElementById('tlmAvatar').innerHTML=avatarHtml||'🔗';
+  document.getElementById('tlmTitle').textContent=title||'';
+  document.getElementById('tlmSub').textContent=sub||'';
+  const box=document.getElementById('tlmActions');box.innerHTML='';
+  const close=()=>m.classList.remove('open');
+  m.onclick=(e)=>{if(e.target===m)close();};
+  for(const [label,fn,primary] of buttons){
+    const b=document.createElement('button');b.textContent=label;b.className=primary?'tlm-primary':'tlm-secondary';
+    b.onclick=async()=>{
+      if(!fn){close();return;}
+      b.disabled=true;
+      try{ await fn(); close(); }
+      catch(err){ toast('操作失败：'+(err&&err.message||err)); b.disabled=false; }
+    };
+    box.appendChild(b);
+  }
+  m.classList.add('open');
+}
+async function handleTgLink(raw){
+  const info=classifyLink(raw);if(!info)return;
+  if(info.kind==='invite'){
+    try{
+      const inv=await client.invoke(new Api.messages.CheckChatInvite({hash:info.hash}));
+      const sub=(inv.participantsCount?inv.participantsCount+' 名成员 · ':'')+(inv.broadcast?'频道':'群组')+(inv.creator?' · 创建者邀请':'');
+      showTgLinkModal({title:inv.title||'群组邀请',sub,buttons:[
+        ['加入',async()=>{await client.invoke(new Api.messages.ImportChatInvite({hash:info.hash}));toast('已加入');loadDialogs();},true],
+        ['取消',null,false]
+      ]});
+    }catch(e){ toast('邀请链接无效或已失效'); }
+    return;
+  }
+  try{
+    const ent=await client.getEntity(info.username);
+    const isUser=ent.className==='User';
+    const title=isUser?((ent.firstName||'')+' '+(ent.lastName||'')).trim()||('@'+info.username):chatName(ent);
+    const sub='@'+info.username+(ent.bot?' · 机器人':(isUser?'':(ent.participantsCount?(' · '+ent.participantsCount+' 名成员'):(isBroadcast(ent)?' · 频道':' · 群组'))));
+    const buttons=[];
+    if(isUser&&!ent.bot){
+      buttons.push(['添加到联系人',async()=>{
+        await client.invoke(new Api.contacts.AddContact({id:await client.getInputEntity(ent),firstName:ent.firstName||'',lastName:ent.lastName||'',phone:''}));
+        toast('已添加到联系人');loadDialogs();
+      },true]);
+    }else if(!isUser){
+      buttons.push(['加入',async()=>{
+        await client.invoke(new Api.channels.JoinChannel({channel:await client.getInputEntity(ent)}));
+        toast('已加入');loadDialogs();
+      },true]);
+    }
+    buttons.push(['打开对话',()=>openChat(ent),!buttons.length]);
+    buttons.push(['取消',null,false]);
+    showTgLinkModal({title,sub,buttons});
+  }catch(e){ toast('无法解析该链接：'+(e&&e.message||e)); }
+}
+async function handleTgUser(username){
+  try{ await handleTgLink('https://t.me/'+username); }
+  catch(e){ toast('无法解析 @'+username); }
+}
+
 async function renderItem(items, prepend){
   // 防御：相册 flush 偶发空项 / 消息为 null，避免在读取 first.out/first.id 时整条崩溃
   if(!items||!items.length)return;
@@ -938,7 +1073,7 @@ async function renderItem(items, prepend){
     }
   }
   const text=items.map(m=>m.message||'').filter(Boolean).join('\n');
-  if(text)bubble.innerHTML+=`<div class="text">${escapeHtml(text)}</div>`;
+  if(text)bubble.innerHTML+=`<div class="text">${renderRichText(text,first.entities)}</div>`;
   // 注册底层消息（供查看器 / 点击播放导航）；记住第一条索引
   const startIdx=currentMediaList.length;
   if(prepend){ for(let i=items.length-1;i>=0;i--)currentMediaList.unshift(items[i]); }
@@ -1019,6 +1154,13 @@ async function renderItem(items, prepend){
 
 // 点击：播放 / 操作 / 查看器
 el.messages.addEventListener('click',async(e)=>{
+  const link=e.target.closest('a[data-tglink],a[data-tguser]');
+  if(link){
+    e.preventDefault();e.stopPropagation();
+    const tglink=link.getAttribute('data-tglink'),tguser=link.getAttribute('data-tguser');
+    if(tglink)handleTgLink(tglink);else if(tguser)handleTgUser(tguser);
+    return;
+  }
   const actBtn=e.target.closest('.act-btn');
   if(actBtn){const id=parseInt(actBtn.closest('.msg').dataset.id);const msg=currentMediaList.find(m=>m.id===id)||await findMsg(id);if(!msg)return;
     const act=actBtn.dataset.act;
@@ -1266,11 +1408,31 @@ async function downloadMedia(msg,nameOverride,entityOverride){
   if(dl)dl.classList.remove('show');
   toast('下载完成：'+name);
 }
+// 分享：优先系统分享文件本身；不支持/失败时用公开频道 t.me 直连（需频道设公开用户名）
 async function shareMedia(msg,nameOverride){
+  if(!msg)return;
   const info=mediaInfo(msg);const name=nameOverride||(info?info.name:'文件');
-  if(navigator.share){try{const buf=await client.downloadMedia(msg);const file=new File([buf],name,{type:info?info.mime:'application/octet-stream'});await navigator.share({files:[file],title:name});return;}catch(e){}}
-  let link='';if(msg.chat&&msg.chat.username)link=`https://t.me/${msg.chat.username}/${msg.id}`;else if(currentEntity&&currentEntity.username)link=`https://t.me/${currentEntity.username}/${msg.id}`;
-  if(link){await navigator.clipboard.writeText(link);toast('链接已复制');}else toast('该消息无可分享链接');
+  try{
+    if(navigator.share&&navigator.canShare){
+      const buf=await client.downloadMedia(msg);
+      if(buf&&buf.length){
+        const file=new File([buf],name,{type:info?info.mime:'application/octet-stream'});
+        if(navigator.canShare({files:[file]})){
+          try{ await navigator.share({files:[file],title:name}); return; }
+          catch(e){ if(e&&e.name==='AbortError')return; }   // 用户主动取消：不再继续
+        }
+      }
+    }
+  }catch(e){ console.warn('[tg] 系统分享文件不可用，改用直链：',e&&e.message||e); }
+  const chat=msg.chat||currentEntity||(viewerMode==='netdisk'?netdiskChannel:null);
+  const uname=chat&&chat.username;
+  if(uname){
+    const link=`https://t.me/${uname}/${msg.id}`;
+    const ok=await copyText(link);
+    toast(ok?('已复制直连：'+link):('直连：'+link));
+  }else{
+    toast('该频道未设公开用户名，暂无公开直连；请在 Telegram 中将频道设为公开');
+  }
 }
 
 // ===== 媒体查看器 =====
@@ -1561,18 +1723,112 @@ async function loadNetdisk(cat){
   }
   catch(e){el.netdiskGrid.innerHTML='<div class="empty-hint">加载失败：'+e.message+'</div>';}
 }
-function renderNetdisk(cat){
+// 网盘卡片类型短码：pic / vid / txt / doc / aud / zip / app / file
+function mediaShortType(info){
+  if(!info)return 'file';
+  if(info.type==='video')return 'vid';
+  if(info.type==='image'||info.type==='gif')return 'pic';
+  if(info.type==='audio')return 'aud';
+  const ext=(info.name||'').split('.').pop().toLowerCase();
+  if(['txt','md','csv','json','log','ini','xml','yaml','yml'].includes(ext))return 'txt';
+  if(['pdf','doc','docx','xls','xlsx','ppt','pptx','epub','pages','numbers','key'].includes(ext))return 'doc';
+  if(['zip','rar','7z','tar','gz','bz2','xz','iso'].includes(ext))return 'zip';
+  if(['apk','xapk','ipa','exe','dmg','deb','rpm','msi','app'].includes(ext))return 'app';
+  return 'file';
+}
+function getNetdiskFiltered(cat){
   const q=($('netdiskSearchInput').value||'').trim().toLowerCase();
   let list=cat==='all'?netdiskMediaList:netdiskMediaList.filter(m=>netdiskCategory(m)===cat);
   if(q)list=list.filter(m=>displayName(m).toLowerCase().includes(q));
-  el.netdiskGrid.className='list-mode';
+  return list;
+}
+// 长按底部编辑栏（九宫格卡片）
+function showNkSheet(msg){
+  const s=$('nkActionSheet');if(!s)return;
+  const info=mediaInfo(msg);
+  $('nkSheetTitle').textContent=displayName(msg)+' · '+(info?fmtSize(info.size):'');
+  const box=$('nkSheetActions');box.innerHTML='';
+  const acts=[['下载',()=>downloadMedia(msg,displayName(msg),netdiskChannel)],['重命名',()=>renameItem(msg)],['分享',()=>shareMedia(msg,displayName(msg))],['删除',()=>deleteNetdiskItem(msg)]];
+  acts.forEach(([label,fn])=>{const b=document.createElement('button');b.textContent=label;if(label==='删除')b.className='danger';b.onclick=()=>{s.classList.remove('open');fn();};box.appendChild(b);});
+  s.onclick=(e)=>{if(e.target===s)s.classList.remove('open');};
+  $('nkSheetCancel').onclick=()=>s.classList.remove('open');
+  s.classList.add('open');
+}
+function bindCardLongPress(card,msg){
+  let timer=null,sx=0,sy=0;
+  const clear=()=>{if(timer){clearTimeout(timer);timer=null;}};
+  card._longPressed=false;
+  card.addEventListener('touchstart',e=>{
+    const t=e.touches[0];sx=t.clientX;sy=t.clientY;
+    timer=setTimeout(()=>{timer=null;card._longPressed=true;showNkSheet(msg);},500);
+  },{passive:true});
+  card.addEventListener('touchmove',e=>{
+    const t=e.touches[0];
+    if(Math.abs(t.clientX-sx)>10||Math.abs(t.clientY-sy)>10)clear();
+  },{passive:true});
+  card.addEventListener('touchend',clear,{passive:true});
+  card.addEventListener('touchcancel',clear,{passive:true});
+  card.oncontextmenu=e=>{e.preventDefault();showNkSheet(msg);};
+}
+function observeNkThumb(node,msg){
+  if(!('IntersectionObserver'in window)){loadThumb(node,msg);return;}
+  if(!nkThumbObserver){
+    nkThumbObserver=new IntersectionObserver(entries=>{
+      for(const en of entries){
+        if(en.isIntersecting){
+          const t=en.target;nkThumbObserver.unobserve(t);
+          loadThumb(t,t._thumbMsg);
+        }
+      }
+    },{root:el.netdiskGrid,rootMargin:'240px 0px'});
+  }
+  nkThumbObserver.observe(node);
+}
+function netdiskOpenItem(msg){
+  const info=mediaInfo(msg);
+  if(info&&(info.type==='image'||info.type==='video'||info.type==='gif')){
+    const ni=netdiskNvMap.get(msg.id);
+    if(ni!=null)openNetdiskViewer(ni);
+  }else{
+    openViewer([msg],0,'netdisk',netdiskChannel);   // 非图片/视频：全屏文件预览（含下载/分享）
+  }
+}
+function appendNkGridCards(list,start,end){
+  const frag=document.createDocumentFragment();
+  for(let i=start;i<end&&i<list.length;i++){
+    const msg=list[i],info=mediaInfo(msg);
+    const card=document.createElement('div');card.className='nk-card';
+    const th=document.createElement('div');th.className='nk-card-thumb'+(info.type==='video'?' video':'');
+    th._thumbMsg=msg;th._cacheKey=netdiskChannel.id+':'+msg.id;th._entity=netdiskChannel;
+    const meta=document.createElement('div');meta.className='nk-card-meta';
+    meta.innerHTML=`<span class="nk-card-type">${mediaShortType(info)}</span><span class="nk-card-size">${fmtSize(info.size)}</span>`;
+    card.append(th,meta);
+    bindCardLongPress(card,msg);
+    card.onclick=()=>{if(card._longPressed){card._longPressed=false;return;}netdiskOpenItem(msg);};
+    frag.appendChild(card);
+    observeNkThumb(th,msg);
+  }
+  el.netdiskGrid.appendChild(frag);
+}
+function renderNetdisk(cat){
+  if(nkThumbObserver)nkThumbObserver.disconnect();
+  const q=($('netdiskSearchInput').value||'').trim().toLowerCase();
+  const list=getNetdiskFiltered(cat);
+  netdiskRenderedList=list;
+  netdiskNvMap=new Map(nvFilteredMedia().map((m,i)=>[m.id,i]));
   el.netdiskGrid.innerHTML='';
+  el.netdiskGrid.className=netdiskView==='grid'?'grid-mode':'list-mode';
   if(!list.length){el.netdiskGrid.innerHTML='<div class="empty-hint">'+(q?'未找到匹配的文件':'暂无文件')+'</div>';return;}
+  if(netdiskView==='grid'){
+    nvRenderLimit=150;
+    appendNkGridCards(list,0,nvRenderLimit);
+    return;   // 九宫格不显示日期分隔
+  }
+  // 列表模式：按天分组显示“xx年xx月xx日”
   let lastDayKey='';
-  list.forEach((msg,i)=>{
+  list.forEach((msg)=>{
     const info=mediaInfo(msg);
     const name=displayName(msg);
-    // 网盘列表按天分组：当天首条消息前插入“xx年xx月xx日”分隔条（聊天视图已有，这里补齐自建频道场景）
     const dayKey=dayKeyOf(msg.date);
     if(dayKey && dayKey!==lastDayKey){
       const sep=document.createElement('div');sep.className='date-sep';sep.innerHTML=`<span>${dayLabel(msg.date)}</span>`;
@@ -1587,12 +1843,12 @@ function renderNetdisk(cat){
     if(info.type==='video')th.classList.add('play');else if(info.type!=='image'&&info.type!=='gif')th.innerHTML=ICONS.file;
     const meta=document.createElement('div');meta.className='nk-meta';
     meta.innerHTML=`<div class="nk-name">${escapeHtml(name)}</div><div class="nk-sub">${info.type} · ${fmtSize(info.size)}</div>`;
-    row.append(th,meta,more);row.onclick=()=>openViewer(list,i,'netdisk',netdiskChannel);
+    row.append(th,meta,more);row.onclick=()=>netdiskOpenItem(msg);
     el.netdiskGrid.appendChild(row);
     loadThumb(th,msg);
   });
 }
-// 卡片「⋯」弹出菜单：下载 / 重命名 / 分享 / 删除
+// 列表「⋯」弹出菜单：下载 / 重命名 / 分享 / 删除
 function openCardMenu(anchor,msg){
   const menu=$('nkCardMenu');menu.innerHTML='';
   const acts=[['下载',()=>downloadMedia(msg,displayName(msg),netdiskChannel)],['重命名',()=>renameItem(msg)],['分享',()=>shareMedia(msg,displayName(msg))],['删除',()=>deleteNetdiskItem(msg)]];
@@ -1603,6 +1859,22 @@ function openCardMenu(anchor,msg){
   menu.classList.add('open');
 }
 document.addEventListener('click',e=>{ if(!e.target.closest('.card-menu')&&!e.target.closest('.nk-act')){const m=$('nkCardMenu');if(m)m.classList.remove('open');} });
+// 九宫格视图切换 + 滚动分批加载
+netdiskView=sGet('tg_netdisk_view')==='grid'?'grid':'list';
+$('btnNetdiskView').onclick=()=>{
+  netdiskView=netdiskView==='grid'?'list':'grid';
+  sSet('tg_netdisk_view',netdiskView);
+  $('btnNetdiskView').title=netdiskView==='grid'?'切换为列表':'切换为九宫格';
+  renderNetdisk(currentNetdiskCat);
+};
+el.netdiskGrid.addEventListener('scroll',()=>{
+  if(netdiskView!=='grid'||nvRenderLimit>=netdiskRenderedList.length)return;
+  const g=el.netdiskGrid;
+  if(g.scrollTop+g.clientHeight>=g.scrollHeight-300){
+    const from=nvRenderLimit;nvRenderLimit=Math.min(netdiskRenderedList.length,from+150);
+    appendNkGridCards(netdiskRenderedList,from,nvRenderLimit);
+  }
+});
 // 重命名 = 编辑消息 caption（Telegram 无法直接改文件底层文件名，caption 即显示名/下载名）
 async function renameItem(msg){
   const cur=displayName(msg);
@@ -1677,7 +1949,11 @@ function installSwipeGuard(){
   window.addEventListener('popstate',()=>{
     // 已打开浮层时，先用返回手势关闭浮层（消耗一次返回），不再弹退出确认
     const closeIf=(sel)=>{const n=document.querySelector(sel);if(n&&n.classList.contains('open')){n.classList.remove('open');history.pushState({tgGuard:true},'',location.href);return true;}return false;};
+    if(closeIf('#tgLinkModal'))return;
+    if(closeIf('#nkActionSheet'))return;
+    if(closeIf('#netdiskViewer'))return;
     if(closeIf('#viewer'))return;
+    if(closeIf('#profilePanel'))return;
     if(closeIf('#settings'))return;
     if(closeIf('#mediaBrowser'))return;
     const cs=document.getElementById('chatSearch');if(cs&&!cs.classList.contains('hidden')){cs.classList.add('hidden');history.pushState({tgGuard:true},'',location.href);return;}
@@ -1692,224 +1968,182 @@ function installSwipeGuard(){
   });
 }
 
-// ===== 观影模式：抖音式上下滑浏览某对话/频道的全部图片/视频（从新到旧）=====
-// 独立片源（与网盘解耦）：填入设置里的观影下拉，对话+频道均可作为片源
-function fillCinemaSelect(){
-  const sel=$('cinemaSelect');if(!sel)return;
-  const saved=sGet('tg_cinema')||'';
-  sel.innerHTML='<option value="">— 选择对话/频道 —</option>';
-  for(const d of currentDialogs){const o=document.createElement('option');o.value=String(d.id);o.textContent=chatName(d.entity);sel.appendChild(o);}
-  if(saved)sel.value=saved;
-}
-function cinemaEntityFromSelect(){
-  const id=($('cinemaSelect')&&$('cinemaSelect').value)||sGet('tg_cinema')||'';
-  return currentDialogs.find(d=>String(d.id)===id)?.entity||null;
-}
-function cinemaKey(msg){return getMediaKey(cinemaEntityRef,msg,'full');}
-function cinemaFmt(s){if(!s||!isFinite(s))return '0:00';const m=Math.floor(s/60);const sec=Math.floor(s%60);return m+':'+String(sec).padStart(2,'0');}
-function cinemaDur(v){return (v&&v.duration&&isFinite(v.duration))?v.duration:0;}
-// 同步观影模式静音按钮状态：静音=红色+斜杠，有声=绿色+无斜杠
-function syncCinemaMute(){
-  const m=$('cinemaMute');if(!m)return;
+// ===== 网盘全屏浏览：上下滑切换图片/视频，流式边下边播（原观影引擎已并入网盘）=====
+function nvFmt(s){if(!s||!isFinite(s))return '0:00';const m=Math.floor(s/60);const sec=Math.floor(s%60);return m+':'+String(sec).padStart(2,'0');}
+function nvDur(v){return (v&&v.duration&&isFinite(v.duration))?v.duration:0;}
+function syncNvMute(){
+  const m=$('nvMute');if(!m)return;
   const muted=m.dataset.muted!=='0';
   m.classList.toggle('muted',muted);
   m.classList.toggle('unmuted',!muted);
   m.title=muted?'当前静音，点击开启声音':'当前有声，点击静音';
 }
-
-async function openCinema(){
-  const ent=cinemaEntityFromSelect();
-  if(!ent){toast('请先在「观影模式」选择一个对话/频道作为片源');el.settings.classList.remove('open');return;}
-  cinemaEntityRef=ent;
-  const id=String(ent.id||'');if(id)sSet('tg_cinema',id);
-  el.settings.classList.remove('open');
-  const stage=$('cinemaStage');stage.innerHTML='<div id="cinemaLoading">正在提取媒体…</div>';
-  $('cinema').classList.add('open');
-  // 重置持久状态：切换片源时清空缓存节点、预取标记、令牌
-  cinemaNodes.forEach(nd=>{if(nd.video){try{nd.video.pause();nd.video.removeAttribute('src');nd.video.load();}catch(e){}}});
-  cinemaNodes=new Map();cinemaPrefetch=new Set();cinemaToken++;cinemaList=[];cinemaIndex=0;cinemaSeekRatio=null;
-  try{
-    const all=[];let offsetId=0;
-    for(let g=0;g<20;g++){
-      const opts={limit:100};if(offsetId)opts.offsetId=offsetId;
-      const msgs=await client.getMessages(ent,opts);
-      if(!msgs||!msgs.length)break;
-      all.push(...msgs);
-      if(msgs.length<100)break;
-      offsetId=msgs[msgs.length-1].id;
-    }
-    cinemaList=all.filter(m=>{const i=mediaInfo(m);return i&&(i.type==='image'||i.type==='video'||i.type==='gif');}).sort((a,b)=>(b.date||0)-(a.date||0));
-    stage.innerHTML='';
-    if(!cinemaList.length){stage.innerHTML='<div style="color:#fff;text-align:center;padding:40px;">该对话/频道暂无图片或视频</div>';return;}
-    renderCinema();
-  }catch(e){stage.innerHTML='<div style="color:#fff;text-align:center;padding:40px;">加载失败：'+escapeHtml(e&&e.message||e)+'</div>';}
+function nvFilteredMedia(){
+  const q=($('netdiskSearchInput').value||'').trim().toLowerCase();
+  let list=currentNetdiskCat==='all'?netdiskMediaList:netdiskMediaList.filter(m=>netdiskCategory(m)===currentNetdiskCat);
+  if(q)list=list.filter(m=>displayName(m).toLowerCase().includes(q));
+  return list.filter(m=>{const i=mediaInfo(m);return i&&(i.type==='image'||i.type==='video'||i.type==='gif');});
 }
-function closeCinema(){
-  cinemaToken++;
-  $('cinema').classList.remove('open');
-  cinemaNodes.forEach(nd=>{if(nd.video){try{nd.video.pause();nd.video.removeAttribute('src');nd.video.load();}catch(e){}}});
-  $('cinemaStage').innerHTML='';
-  cinemaNodes=new Map();cinemaPrefetch=new Set();cinemaList=[];cinemaSeekRatio=null;
+function openNetdiskViewer(idx){
+  nvList=nvFilteredMedia();
+  if(!nvList.length){toast('暂无图片或视频');return;}
+  nvIndex=Math.max(0,Math.min(idx,nvList.length-1));
+  nvEntity=netdiskChannel;
+  $('netdiskViewer').classList.add('open');
+  nvRender();
 }
-// 创建（或复用）某 idx 的持久节点；节点存活期间不重建 DOM，切换只切显隐
-function ensureCinemaNode(idx){
-  let nd=cinemaNodes.get(idx);
+function closeNetdiskViewer(){
+  $('netdiskViewer').classList.remove('open');
+  nvNodes.forEach(nd=>{if(nd.video){try{nd.video.pause();nd.video.removeAttribute('src');nd.video.load();}catch(e){}}});
+  $('nvStage').innerHTML='';
+  nvNodes=new Map();nvPrefetch=new Set();nvList=[];
+}
+function ensureNvNode(idx){
+  let nd=nvNodes.get(idx);
   if(nd)return nd;
-  const node=document.createElement('div');node.className='cv-item';node.style.display='none';
-  $('cinemaStage').appendChild(node);
+  const node=document.createElement('div');node.className='nv-item';node.style.display='none';
+  $('nvStage').appendChild(node);
   nd={node,idx,img:null,video:null,url:null,full:false,loadRatio:0,type:null,seeking:null};
-  cinemaNodes.set(idx,nd);
+  nvNodes.set(idx,nd);
   return nd;
 }
-// 清理窗口外节点（保留当前 ±3），避免长时间浏览内存膨胀
-function pruneCinemaNodes(){
-  for(const [idx,nd] of cinemaNodes){
-    if(Math.abs(idx-cinemaIndex)>3){
+function pruneNvNodes(){
+  for(const [idx,nd] of nvNodes){
+    if(Math.abs(idx-nvIndex)>3){
       if(nd.video){try{nd.video.pause();nd.video.removeAttribute('src');nd.video.load();}catch(e){}}
       if(nd.node.parentNode)nd.node.parentNode.removeChild(nd.node);
-      cinemaNodes.delete(idx);
-      cinemaPrefetch.delete(idx);   // 清除预取标记，切回时重新加载（命中缓存则秒开）
+      nvNodes.delete(idx);nvPrefetch.delete(idx);
     }
   }
 }
-// 应用源到持久 video，保持播放位置；complete=完整源时执行待跳转
-// 关键：设置新 src 后浏览器会重置 readyState，必须等新源的 loadedmetadata 触发后再 seek。
-// 旧实现用 v.readyState>=1 立即 seek，此时新源元数据/时长还没就绪，seek 失败被 catch 吞掉 →
-// 视频从 0 重播（每换一次源跳回一次首帧）。这里改为监听新源的 loadedmetadata 再恢复位置续播。
-function applyCinemaSrc(nd,url,complete){
+// 换源后等新源 loadedmetadata 就绪再 seek 回原位置，避免"跳回首帧重新播放"
+function applyNvSrc(nd,url,complete){
   if(!nd.video||!url)return;
   const v=nd.video;const keep=v.currentTime||0;
   if(nd.url&&nd.url!==url){try{URL.revokeObjectURL(nd.url);}catch(e){}}
   nd.url=url;
   const restore=()=>{
     let target=keep;
-    if(complete&&nd.seeking!=null){target=nd.seeking*cinemaDur(v);nd.seeking=null;}
+    if(complete&&nd.seeking!=null){target=nd.seeking*nvDur(v);nd.seeking=null;}
     try{
-      const dur=cinemaDur(v);
-      if(dur&&target>dur)target=Math.max(0,dur-0.1);   // 防越界
-      if(target>0.05)v.currentTime=target;             // 恢复原位置，不从头播
+      const dur=nvDur(v);
+      if(dur&&target>dur)target=Math.max(0,dur-0.1);
+      if(target>0.05)v.currentTime=target;
     }catch(e){}
-    if(nd.idx===cinemaIndex)v.play().catch(()=>{});     // 仅当前项续播
+    if(nd.idx===nvIndex)v.play().catch(()=>{});
   };
   v.addEventListener('loadedmetadata',restore,{once:true});
-  v.src=url;   // src 赋值后浏览器异步解析元数据，loadedmetadata 触发时再 seek
+  v.src=url;
 }
-// 加载某 idx 媒体：命中缓存即用；否则图片直下、视频边下边播；预取相邻项时并行不占用串行锁
-function cinemaLoad(idx,nd){
-  if(!nd||cinemaPrefetch.has(idx))return;
-  cinemaPrefetch.add(idx);
-  const msg=cinemaList[idx];if(!msg)return;
+function nvLoad(idx,nd){
+  if(!nd||nvPrefetch.has(idx))return;
+  nvPrefetch.add(idx);
+  const msg=nvList[idx];if(!msg)return;
   const info=mediaInfo(msg);const mime=(info&&info.mime)||'video/mp4';
-  const key=cinemaKey(msg);
+  const key=getMediaKey(nvEntity,msg,'full');
   const isVideo=info&&(info.type==='video'||info.type==='gif');
   const makeVideo=()=>{
-    const v=document.createElement('video');v.className='cv-video';v.playsInline=true;v.muted=($('cinemaMute').dataset.muted!=='0');v.loop=true;v.preload='auto';
-    v.addEventListener('timeupdate',()=>{if(idx===cinemaIndex)updateCinemaPlayed(v);});
-    v.addEventListener('loadedmetadata',()=>{if(idx===cinemaIndex)updateCinemaPlayed(v);});
+    const v=document.createElement('video');v.className='nv-video';v.playsInline=true;v.muted=($('nvMute').dataset.muted!=='0');v.loop=true;v.preload='auto';
+    v.addEventListener('timeupdate',()=>{if(idx===nvIndex)updateNvPlayed(v);});
+    v.addEventListener('loadedmetadata',()=>{if(idx===nvIndex)updateNvPlayed(v);});
     nd.node.appendChild(v);nd.video=v;nd.type='video';return v;
   };
   if(mediaCache.has(key)){
     const url=mediaCache.get(key);nd.full=true;nd.loadRatio=1;nd.url=url;
-    if(isVideo){makeVideo();applyCinemaSrc(nd,url,true);}
+    if(isVideo){makeVideo();applyNvSrc(nd,url,true);}
     else{const img=document.createElement('img');img.alt='图片';nd.node.appendChild(img);nd.img=img;nd.type='image';img.src=url;}
-    if(idx===cinemaIndex)updateCinemaLoaded(1);
+    if(idx===nvIndex)updateNvLoaded(1);
     return;
   }
   if(isVideo){
     makeVideo();
-    streamVideo(msg,cinemaEntityRef,{
-      holdLock:false,            // 当前项+相邻预取并行，不阻塞彼此
-      cacheKey:key,
-      headBytes:512*1024,       // 512KB 到达即开播（比默认 1.5MB 更早，边下边播更明显）
-      isStale:()=>!cinemaNodes.has(idx),
-      onProgress:(p)=>{nd.loadRatio=p;if(idx===cinemaIndex)updateCinemaLoaded(p);},
-      onPartial:(blob)=>{applyCinemaSrc(nd,URL.createObjectURL(blob),false);},
-      onFull:()=>{nd.full=true;nd.loadRatio=1;const u=mediaCache.get(key)||nd.url;if(u)applyCinemaSrc(nd,u,true);if(idx===cinemaIndex)updateCinemaLoaded(1);}
+    streamVideo(msg,nvEntity,{
+      holdLock:false,cacheKey:key,headBytes:512*1024,
+      isStale:()=>!nvNodes.has(idx),
+      onProgress:(p)=>{nd.loadRatio=p;if(idx===nvIndex)updateNvLoaded(p);},
+      onPartial:(blob)=>{applyNvSrc(nd,URL.createObjectURL(blob),false);},
+      onFull:()=>{nd.full=true;nd.loadRatio=1;const u=mediaCache.get(key)||nd.url;if(u)applyNvSrc(nd,u,true);if(idx===nvIndex)updateNvLoaded(1);}
     });
   }else{
     const img=document.createElement('img');img.alt='图片';img.loading='lazy';nd.node.appendChild(img);nd.img=img;nd.type='image';
     client.downloadMedia(msg).then(buf=>{
-      if(!cinemaNodes.has(idx)||!(buf&&buf.length))return;
+      if(!nvNodes.has(idx)||!(buf&&buf.length))return;
       const u=URL.createObjectURL(new Blob([buf],{type:mime}));mediaCache.set(key,u);nd.full=true;nd.loadRatio=1;nd.url=u;img.src=u;
     }).catch(()=>{img.alt='图片加载失败';});
   }
 }
-// 合并进度条：蓝=加载缓冲，绿=播放进度
-function updateCinemaLoaded(p){
+function updateNvLoaded(p){
   const el=$('csLoaded');if(el)el.style.width=(Math.max(0,Math.min(1,isFinite(p)?p:0))*100)+'%';
 }
-function updateCinemaPlayed(v){
-  const d=cinemaDur(v);const ratio=d?v.currentTime/d:0;
+function updateNvPlayed(v){
+  const d=nvDur(v);const ratio=d?v.currentTime/d:0;
   const played=$('csPlayed'),knob=$('csKnob'),time=$('csTime');
   if(played)played.style.width=(Math.max(0,Math.min(1,ratio))*100)+'%';
   if(knob)knob.style.left=(Math.max(0,Math.min(1,ratio))*100)+'%';
-  if(time)time.textContent=cinemaFmt(v.currentTime||0)+' / '+cinemaFmt(d);
+  if(time)time.textContent=nvFmt(v.currentTime||0)+' / '+nvFmt(d);
 }
-function renderCinema(){
-  if(!cinemaList.length)return;
-  const cur=ensureCinemaNode(cinemaIndex);
-  // 切显隐 + 暂停非当前视频（DOM 不重建，切换近乎瞬时）
-  cinemaNodes.forEach((nd,idx)=>{
-    const active=idx===cinemaIndex;
+function nvRender(){
+  if(!nvList.length)return;
+  const cur=ensureNvNode(nvIndex);
+  nvNodes.forEach((nd,idx)=>{
+    const active=idx===nvIndex;
     nd.node.classList.toggle('active',active);
     nd.node.style.display=active?'flex':'none';
     if(!active&&nd.video){try{nd.video.pause();}catch(e){}}
   });
-  cinemaLoad(cinemaIndex,cur);
+  nvLoad(nvIndex,cur);
   if(cur.video&&cur.url&&cur.video.paused)cur.video.play().catch(()=>{});
-  updateCinemaLoaded(cur.loadRatio||0);
-  if(cur.video)updateCinemaPlayed(cur.video);
+  updateNvLoaded(cur.loadRatio||0);
+  if(cur.video)updateNvPlayed(cur.video);
   else{const t=$('csTime');if(t)t.textContent='— / —';if($('csPlayed'))$('csPlayed').style.width='0';if($('csLoaded'))$('csLoaded').style.width='0';if($('csKnob'))$('csKnob').style.left='0';}
-  $('cinemaCount').textContent=(cinemaIndex+1)+' / '+cinemaList.length;
-  // 后台预取相邻项（当前项启动后延迟，避免抢首帧带宽）
+  $('nvCount').textContent=(nvIndex+1)+' / '+nvList.length;
   setTimeout(()=>{
-    if(!$('cinema').classList.contains('open'))return;
-    [-1,1].forEach(dd=>{const i=cinemaIndex+dd;if(i>=0&&i<cinemaList.length)cinemaLoad(i,ensureCinemaNode(i));});
+    if(!$('netdiskViewer').classList.contains('open'))return;
+    [-1,1].forEach(dd=>{const i=nvIndex+dd;if(i>=0&&i<nvList.length)nvLoad(i,ensureNvNode(i));});
   },180);
-  pruneCinemaNodes();
+  pruneNvNodes();
 }
-function cinemaMove(delta){
-  const ni=cinemaIndex+delta;
+function nvMove(delta){
+  const ni=nvIndex+delta;
   if(ni<0){toast('已经是第一张');return;}
-  if(ni>=cinemaList.length){toast('已经是最后一张');return;}
-  cinemaIndex=ni;renderCinema();   // 不递增令牌，保留预取下载结果
+  if(ni>=nvList.length){toast('已经是最后一张');return;}
+  nvIndex=ni;nvRender();
 }
-// 进度条拖动/点击跳转
-(function bindCinemaSeek(){
+(function bindNvSeek(){
   const track=$('csTrack');if(!track)return;
   let dragging=false;
   const seekAt=(clientX)=>{
     const r=track.getBoundingClientRect();if(!r.width)return;
     const ratio=Math.max(0,Math.min(1,(clientX-r.left)/r.width));
-    const nd=cinemaNodes.get(cinemaIndex);const v=nd&&nd.video;const d=v?cinemaDur(v):0;
+    const nd=nvNodes.get(nvIndex);const v=nd&&nd.video;const d=v?nvDur(v):0;
     if($('csPlayed'))$('csPlayed').style.width=(ratio*100)+'%';
     if($('csKnob'))$('csKnob').style.left=(ratio*100)+'%';
-    if($('csTime'))$('csTime').textContent=cinemaFmt(ratio*d)+' / '+cinemaFmt(d);
+    if($('csTime'))$('csTime').textContent=nvFmt(ratio*d)+' / '+nvFmt(d);
     if(v&&d){
-      if(nd.full){try{v.currentTime=ratio*d;}catch(e){}}  // 完整源可直接 seek
-      else nd.seeking=ratio;                              // 未完整：记下目标，onFull 后跳
+      if(nd.full){try{v.currentTime=ratio*d;}catch(e){}}
+      else nd.seeking=ratio;
     }
   };
   track.addEventListener('pointerdown',e=>{dragging=true;try{track.setPointerCapture(e.pointerId);}catch(_){}seekAt(e.clientX);e.stopPropagation();});
   track.addEventListener('pointermove',e=>{if(dragging){seekAt(e.clientX);e.stopPropagation();}});
   track.addEventListener('pointerup',e=>{dragging=false;e.stopPropagation();});
 })();
-(function bindCinema(){
-  const c=$('cinema');if(!c)return;
-  $('cinemaClose').onclick=closeCinema;
-  $('btnEnterCinema').onclick=()=>openCinema();
-  const mute=$('cinemaMute');mute.dataset.muted='1';syncCinemaMute();
-  mute.onclick=()=>{const m=mute.dataset.muted!=='0';mute.dataset.muted=m?'0':'1';cinemaNodes.forEach(nd=>{if(nd.video)nd.video.muted=m;});syncCinemaMute();};
-  $('cinemaStage').addEventListener('click',e=>{
-    if(e.target.closest('#cinemaSeek'))return;
-    const v=e.target.closest('.cv-item.active video');
+(function bindNv(){
+  const c=$('netdiskViewer');if(!c)return;
+  $('nvClose').onclick=closeNetdiskViewer;
+  $('nvShare').onclick=()=>{const m=nvList[nvIndex];if(m)shareMedia(m,displayName(m));};
+  const mute=$('nvMute');mute.dataset.muted='1';syncNvMute();
+  mute.onclick=()=>{const m=mute.dataset.muted!=='0';mute.dataset.muted=m?'0':'1';nvNodes.forEach(nd=>{if(nd.video)nd.video.muted=m;});syncNvMute();};
+  $('nvStage').addEventListener('click',e=>{
+    if(e.target.closest('#nvSeek'))return;
+    const v=e.target.closest('.nv-item.active video');
     if(v){if(v.paused)v.play().catch(()=>{});else v.pause();}
   });
   let sy=null;
-  c.addEventListener('touchstart',e=>{if(e.target.closest('#cinemaSeek'))return;sy=e.touches[0].clientY;},{passive:true});
-  c.addEventListener('touchend',e=>{if(sy===null)return;const dy=e.changedTouches[0].clientY-sy;sy=null;if(Math.abs(dy)<40)return;if(dy<0)cinemaMove(1);else cinemaMove(-1);},{passive:true});
-  c.addEventListener('wheel',e=>{if(e.target.closest('#cinemaSeek'))return;e.preventDefault();cinemaMove(e.deltaY>0?1:-1);},{passive:false});
-  document.addEventListener('keydown',e=>{if(!c.classList.contains('open'))return;if(e.key==='ArrowDown')cinemaMove(1);else if(e.key==='ArrowUp')cinemaMove(-1);else if(e.key==='Escape')closeCinema();});
+  c.addEventListener('touchstart',e=>{if(e.target.closest('#nvSeek'))return;sy=e.touches[0].clientY;},{passive:true});
+  c.addEventListener('touchend',e=>{if(sy===null)return;const dy=e.changedTouches[0].clientY-sy;sy=null;if(Math.abs(dy)<40)return;if(dy<0)nvMove(1);else nvMove(-1);},{passive:true});
+  c.addEventListener('wheel',e=>{if(e.target.closest('#nvSeek'))return;e.preventDefault();nvMove(e.deltaY>0?1:-1);},{passive:false});
+  document.addEventListener('keydown',e=>{if(!c.classList.contains('open'))return;if(e.key==='ArrowDown')nvMove(1);else if(e.key==='ArrowUp')nvMove(-1);else if(e.key==='Escape')closeNetdiskViewer();});
 })();
 
 // ===== 个人信息设置 =====
