@@ -18,9 +18,9 @@ function sDel(k){ try{ window.localStorage.removeItem(k); }catch(e){} try{ docum
 
 // ===== 配置 =====
 // 版本标记：F12 控制台看这行日志即可确认部署是否更新（应与最新发布说明一致）
-const BUILD='V1.2.7';
-const BUILD_TIME='2026.10.29.3';
-const BUILD_DETAIL='v2026.10.29.3 · 缩略图精确小图档位杜绝下载原文件 · 快照还原重建观察器 · 缓存淘汰不 revoke 修复灰块';
+const BUILD='V1.2.8';
+const BUILD_TIME='2026.10.29.4';
+const BUILD_DETAIL='v2026.10.29.4 · 缩略图按显示尺寸取清晰档(≥480px) · 视频海报精确档位复用缓存';
 console.log('[tg] build', BUILD, BUILD_DETAIL);
 // 配置三级回退：构建期环境变量(VITE_*) → 页面全局 window.__TG_CONFIG → localStorage/内存
 // 这样即便直接上传未带密钥的 dist，也能在登录卡片里填一次 API_ID/HASH/代理，免去反复重新打包
@@ -536,7 +536,7 @@ function extractFirstFrame(buf,mime){
 //   ① 旧 fetchThumb 只试 'm'/'x'。gramJS _downloadDocument 在文档没有该档位时会把
 //      fileSize 设为 doc.size、thumbSize 置空 → 实际下载「整个原视频」！8 并发全是这种
 //      假缩略图时带宽被打满、8s 超时后底层下载仍不放，整屏灰块、滑动才慢慢出。
-//      现改为从 msg.media 的 thumbs/sizes 中直接挑最小的真实 PhotoSize 对象传给
+//      现改为从 msg.media 的 thumbs/sizes 中直接挑「够清晰」的真实 PhotoSize 对象传给
 //      downloadMedia({thumb:size})，gramJS 会精确命中该档，绝不退化成下载原文件。
 //   ② 并发 8 + 8s 超时易触发 Telegram 限流雪崩；现降为并发 4、超时 12s、快速退避重试。
 //   ③ 队列按视口距离动态排序，已滑出 DOM 的任务立即丢弃，带宽留给当前屏幕。
@@ -571,19 +571,31 @@ function withTimeout(p,ms){
   let t;
   return Promise.race([p,new Promise((_,rej)=>{t=setTimeout(()=>rej(new Error('thumb timeout')),ms);})]).finally(()=>clearTimeout(t));
 }
-// 挑出消息自带的最小服务端缩略图对象（缓存/内嵌图最优先，不走网络）
+// 按卡片实际显示尺寸挑「够清晰」的服务端缩略图档位：
+// 对话卡片宽约 340 CSS px（DPR2~3 需 680~1020 物理像素），网盘九宫格约 125 CSS px。
+// 目标取 ≥480px 的最小档（通常 'x'≈640px），没有则取最大可用真实档（如 'm'≈320px）；
+// 's'/'a' 这类 90~160px 迷你档与 PhotoCached/Stripped 内嵌小图只作最后兜底 ——
+// 上一版按面积升序取最小档，被 background-size:cover 放大数倍，正是"图片模糊"的根因。
 function pickThumbSizes(msg){
   const m=msg&&msg.media;if(!m)return [];
   const container=m.document||m.photo||(m.webpage&&(m.webpage.document||m.webpage.photo));
   const sizes=(container&&(container.thumbs||container.sizes))||[];
   const usable=sizes.filter(s=>s&&s.className!=='PhotoPathSize'&&s.className!=='VideoSize'&&s.className!=='PhotoSizeEmpty');
-  const cached=usable.filter(s=>s.className==='PhotoCachedSize'||s.className==='PhotoStrippedSize');
+  const embedded=usable.filter(s=>s.className==='PhotoCachedSize'||s.className==='PhotoStrippedSize');
   const real=usable.filter(s=>s.className!=='PhotoCachedSize'&&s.className!=='PhotoStrippedSize');
-  const area=s=>(s.w||0)*(s.h||0)||(s.size||(s.sizes?Math.max(...s.sizes):0));
-  real.sort((a,b)=>area(a)-area(b));
-  // PhotoSizeProgressive 不能被 getThumb 当对象识别，但它有确定的 type，
-  // 传该 type 字符串可精确命中 sizes 中的这一档，不会退化成下载原文件。
-  return cached.concat(real.slice(0,3).map(s=>s.className==='PhotoSizeProgressive'?(s.type||'m'):s));
+  const dim=s=>Math.max(s.w||0,s.h||0)||(s.size||0);
+  // PhotoSizeProgressive 不能被 getThumb 当对象识别，但有确定的 type，按字符串精确命中即可
+  const norm=s=>s.className==='PhotoSizeProgressive'?(s.type||'m'):s;
+  real.sort((a,b)=>dim(a)-dim(b));
+  const uniq=[];const seen=new Set();
+  for(const s of real){const t=s.type||s.className;if(seen.has(t))continue;seen.add(t);uniq.push(s);}
+  const target=480;
+  const good=uniq.filter(s=>dim(s)>=target);
+  // 优先 ≥目标的最小档，其后给更大档与次小档作降级候选，内嵌小图垫底
+  const ordered=good.length
+    ? good.concat(uniq.filter(s=>dim(s)<target).reverse())
+    : uniq.slice().reverse();
+  return ordered.slice(0,3).map(norm).concat(embedded.slice(0,1));
 }
 function loadThumb(node,msg,force){
   if(!node||!msg)return;
@@ -1997,7 +2009,21 @@ function renderViewer(){
     if(mediaCache.has(key)){el.viewerVideo.src=mediaCache.get(key);safePlay(el.viewerVideo);return;}
     const tk=getMediaKey(viewerEntity,msg,'t');
     if(mediaCache.has(tk))el.viewerVideo.poster=mediaCache.get(tk);
-    else client.downloadMedia(msg,{thumb:'m'}).then(buf=>{if(buf&&buf.length&&myToken===viewerToken){el.viewerVideo.poster=URL.createObjectURL(new Blob([buf],{type:'image/jpeg'}));}}).catch(()=>{});
+    else{
+      // 视频海报同样只用精确档位，避免字符串 'm' 在缺失该档时退化下载整段原视频；
+      // 并复用缩略图缓存，底部 5 格预览条无需重复请求
+      const tk=getMediaKey(viewerEntity,msg,'t');
+      if(mediaCache.has(tk))el.viewerVideo.poster=mediaCache.get(tk);
+      else{
+        const size=pickThumbSizes(msg)[0];
+        if(size)client.downloadMedia(msg,{thumb:size}).then(buf=>{
+          if(buf&&buf.length&&myToken===viewerToken){
+            const url=URL.createObjectURL(new Blob([buf],{type:'image/jpeg'}));
+            cacheThumb(tk,url);el.viewerVideo.poster=url;
+          }
+        }).catch(()=>{});
+      }
+    }
     el.viewerCap.textContent='缓冲中…';
     // 若相邻预取已拿到头部字节，直接复用起播（零重复下载，左右切换秒开）
     const head=viewerHeads.get(key);
