@@ -18,9 +18,9 @@ function sDel(k){ try{ window.localStorage.removeItem(k); }catch(e){} try{ docum
 
 // ===== 配置 =====
 // 版本标记：F12 控制台看这行日志即可确认部署是否更新（应与最新发布说明一致）
-const BUILD='V1.2.2';
-const BUILD_TIME='2026.09.23.3';
-const BUILD_DETAIL='v2026.09.23.3 · 频道/群组第一段区分与头像28px · 跳到最新按钮与未读分隔条可点击';
+const BUILD='V1.2.3';
+const BUILD_TIME='2026.09.23.4';
+const BUILD_DETAIL='v2026.09.23.4 · 恢复媒体卡片宽度 · 视口优先缩略图队列 · 头像独立队列 · 256KB预取复用';
 console.log('[tg] build', BUILD, BUILD_DETAIL);
 // 配置三级回退：构建期环境变量(VITE_*) → 页面全局 window.__TG_CONFIG → localStorage/内存
 // 这样即便直接上传未带密钥的 dist，也能在登录卡片里填一次 API_ID/HASH/代理，免去反复重新打包
@@ -226,19 +226,33 @@ function _pumpDownloads(){
 // ===== 准流式播放：分段下载视频，头部(约1.5MB)到达立即开播，之后每多下 8MB 再无缝换源续播，
 // 直到全量完成换最终源。此前只在头部换源一次，moov 在尾部的视频头部无法解码会一直黑屏到全量下完，
 // 表现为"整个视频下载完成后才会播放"。换源时消费方需恢复播放位置（见 playVideo / renderViewer）。
-const STREAM_HEAD=1.5*1024*1024;
+const STREAM_HEAD=512*1024;   // 头部降到 512KB：更快起播，减少首次预载量
 const STREAM_STEP=8*1024*1024;
-async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onError,holdLock=true,cacheKey=null,headBytes=STREAM_HEAD}={}){
+async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onError,holdLock=true,cacheKey=null,headBytes=STREAM_HEAD,initialChunks=null}={}){
   // holdLock=false：网盘全屏浏览预取相邻项时并行下载，不占用/不阻塞全局视频串行锁
   if(holdLock)streamHold=true;
   try{
-    const iter=client.iterDownload({file:msg.media,requestSize:1048576,msgData:[entity,msg.id]});
-    const chunks=[];let got=0;let nextSwap=headBytes;let stale=false;
     const info=mediaInfo(msg);const mime=(info&&info.mime)||'video/mp4';
     const total=info?info.size:0;
+    // 复用预取到的头部字节：iterDownload 仍从 0 开始，跳过已预取的前 skip 字节再拼接，
+    // 既让视频立刻起播，又绝不重复下载、不产生损坏的拼接文件
+    const chunks=initialChunks&&initialChunks.length?initialChunks.slice():[];
+    let skip=0;for(const c of chunks)skip+=c.length;
+    let got=skip;let nextSwap=Math.max(headBytes,got);let stale=false;
+    if(got>0&&got>=headBytes&&!isStale()&&onPartial&&total-got>262144){
+      onPartial(new Blob(chunks,{type:mime}),got);
+      nextSwap=got+Math.max(STREAM_STEP,got);
+    }
+    const iter=client.iterDownload({file:msg.media,requestSize:1048576,msgData:[entity,msg.id]});
     for await(const chunk of iter){
       if(isStale()){stale=true;try{await iter.close();}catch(e){}break;}
-      chunks.push(chunk);got+=chunk.length;
+      if(skip>0){
+        if(chunk.length<=skip){skip-=chunk.length;continue;}
+        const tail=chunk.subarray(skip);skip=0;
+        chunks.push(tail);got+=tail.length;
+      }else{
+        chunks.push(chunk);got+=chunk.length;
+      }
       if(onProgress)onProgress(total?got/total:0,got);
       // 头部到达先开播；之后按对数级步长换源（8MB → 16MB → 32MB…，临近结尾不换）。
       // 旧实现每 8MB 就重建一次 Blob 并重载视频，大文件会换源上百次，越播越卡。
@@ -379,15 +393,64 @@ function applyChatBg(){
   }catch(e){chat.style.background='';}
 }
 
-// ===== 头像（首字母保底 + 异步照片）=====
-function loadAvatarInto(node, entity){
+// ===== 头像（首字母保底 + 独立缓存/限流队列/失败重试）=====
+// 旧实现每次渲染都直接并发 downloadProfilePhoto，主页 50 个头像同时抢连接 → 限流后大量永久停在文字首字母。
+// 现改为独立队列（并发 6，与缩略图队列分离）+ 缓存复用 + 失败退避重试。
+const avatarCache=new Map();        // avatarKey -> blob URL
+const avatarQueue=[];
+const avatarWaiters=new Map();      // avatarKey -> [node]
+const avatarCooldown=new Map();
+const AVATAR_CONC=6;
+let avatarRunning=0;
+function avatarKeyOf(entity){return entity?(entity.className||'Entity')+':'+entity.id:null;}
+function resetAvatarBackoff(){avatarCooldown.clear();}
+function applyAvatar(node,url){
+  if(!node||!node.isConnected)return;
+  node.style.backgroundImage=`url(${url})`;node.style.backgroundSize='cover';node.style.backgroundPosition='center';
+  node.textContent='';
+}
+function loadAvatarInto(node,entity){
   if(!node)return;
   node.textContent='';node.style.backgroundImage='';
   if(entity){node.textContent=getInitials(chatName(entity));node.style.background=avatarBg(chatName(entity));}
   if(!client||!entity)return;
-  client.downloadProfilePhoto(entity).then(buf=>{
-    if(buf&&buf.length){const url=URL.createObjectURL(new Blob([buf],{type:'image/jpeg'}));node.style.backgroundImage=`url(${url})`;node.style.backgroundSize='cover';node.style.backgroundPosition='center';node.textContent='';}
-  }).catch(()=>{});
+  const key=avatarKeyOf(entity);if(!key)return;
+  if(avatarCache.has(key)){applyAvatar(node,avatarCache.get(key));return;}
+  let arr=avatarWaiters.get(key);
+  if(arr){arr.push(node);return;}
+  arr=[node];avatarWaiters.set(key,arr);
+  avatarQueue.push({key,entity,fails:0});
+  pumpAvatarQueue();
+}
+function pumpAvatarQueue(){
+  while(avatarRunning<AVATAR_CONC&&avatarQueue.length){
+    const task=avatarQueue.shift();
+    avatarRunning++;
+    client.downloadProfilePhoto(task.entity).then(buf=>{
+      if(buf&&buf.length){
+        const url=URL.createObjectURL(new Blob([buf],{type:'image/jpeg'}));
+        avatarCache.set(task.key,url);
+        avatarCooldown.delete(task.key);
+        for(const n of (avatarWaiters.get(task.key)||[]))applyAvatar(n,url);
+        avatarWaiters.delete(task.key);
+      }else{
+        // 服务端返回空 = 该账号确实没有设置头像，保留文字首字母，不重试
+        avatarWaiters.delete(task.key);
+      }
+    }).catch(()=>{
+      // 仅网络/限流失败才退避重试，避免永久停在首字母
+      const arr=(avatarWaiters.get(task.key)||[]).filter(n=>n.isConnected);
+      if(arr.length&&task.fails<2){
+        avatarWaiters.set(task.key,arr);
+        task.fails++;
+        const delay=task.fails===1?1500:5000;
+        avatarCooldown.set(task.key,Date.now()+delay);
+        setTimeout(()=>{avatarQueue.push(task);pumpAvatarQueue();},delay+100);
+      }else{
+        avatarWaiters.delete(task.key);
+      }
+    }).then(()=>{avatarRunning--;pumpAvatarQueue();});
+  }
 }
 async function getSender(msg){
   if(msg.sender&&msg.sender.className)return msg.sender;
@@ -431,25 +494,25 @@ function extractFirstFrame(buf,mime){
 }
 
 // ===== 缩略图加载队列 =====
-// 关键修复（媒体全灰、刷新才恢复）：
-// 1) 旧版用 thumbFailed 永久黑名单，只要首屏建连慢/Telegram 限流导致一次失败，该消息就永久变灰直到刷新页面。
-//    现改为「指数退避 + 有期限冷却」，失败后自动重试，且切换对话/进入网盘会重置冷却，无需刷新。
-// 2) 旧版并发 4 且 12s 超时，首屏同时抢带宽极易触发 FLOOD_WAIT 造成整批雪崩。
-//    现降并发到 3、超时放宽到 20s，识别限流后全局暂停并降速，避免雪崩。
-// 3) 每个媒体节点绑定 _entity，避免快速切换对话时旧 observer 回调用新实体下载旧消息。
+// ===== 缩略图加载队列（视口优先 + 轻量小图 + 滚动即跟进）=====
+// 旧版 FIFO + 并发3 + 20s超时 + 图片失败下载原图：单个卡住会堵死整队，滑动后大片灰块。
+// 现改为：① 只取 Telegram 服务端缩略图（m≈320px，单个约10~30KB，绝不下载原图/整段视频）；
+//         ② 并发 8、超时 8s；③ 队列按视口距离动态排序，当前可见永远插队优先；
+//         ④ 已滑出 DOM 的排队任务立即丢弃，把带宽全留给当前屏幕。
 const thumbQueue=[];
 let thumbRunning=0;
-const THUMB_CONC=3;
+const THUMB_CONC=8;
 const thumbWaiters=new Map();    // key -> [node]
 const thumbCooldown=new Map();   // key -> 下次允许请求的时间戳（非永久黑名单）
 const thumbCacheKeys=[];
 let thumbPauseUntil=0;           // 全局限流暂停截止
 let thumbSlowUntil=0;            // 限流降速截止
 function resetThumbBackoff(){
-  thumbCooldown.clear();thumbPauseUntil=0;thumbSlowUntil=0;
+  thumbCooldown.clear();thumbPauseUntil=0;thumbSlowUntil=0;resetAvatarBackoff();
 }
 function isFloodErr(e){
-  return /FLOOD|Too Many|429|timeout|Timed out/i.test(String(e&&e.message||e||''));
+  // 只有真正的服务端限流才全局暂停；普通超时不暂停，避免误伤加载速度
+  return /FLOOD|Too Many|429/i.test(String(e&&e.message||e||''));
 }
 function cacheThumb(key,url){
   mediaCache.set(key,url);
@@ -472,36 +535,27 @@ function loadThumb(node,msg,force){
   if(mediaCache.has(key)){applyThumb(node,mediaCache.get(key));return;}
   const until=thumbCooldown.get(key)||0;
   if(until>Date.now()&&!force){
-    // 冷却期：到点自动再试，绝不永久变灰
-    setTimeout(()=>{if(node.isConnected)loadThumb(node,msg,true);},Math.max(300,until-Date.now()+200));
+    setTimeout(()=>{if(node.isConnected)loadThumb(node,msg,true);},Math.max(200,until-Date.now()+150));
     return;
   }
   thumbCooldown.delete(key);
   let arr=thumbWaiters.get(key);
-  if(arr){ arr.push(node); return; }
+  if(arr){ if(!arr.includes(node))arr.push(node); return; }
   arr=[node];thumbWaiters.set(key,arr);
   thumbQueue.push({key,msg,entity,info,fails:0});
   pumpThumbQueue();
 }
 async function fetchThumb(task){
-  const {msg,info}=task;
-  // 只取 Telegram 现成缩略图（'m' 约 320px 足够九宫格/聊天气泡），失败再试 'x'
+  const {msg}=task;
+  // 只取服务端现成缩略图：'m'（约320px）足够九宫格和气泡；失败再试 'x'；
+  // 绝不为预览下载原图或整段视频（这才是之前卡顿与灰块的主因，全屏时才下载原文件）
   for(const opt of ['m','x']){
     if(Date.now()<thumbPauseUntil)break;
     try{
-      const buf=await withTimeout(client.downloadMedia(msg,{thumb:opt}),20000);
+      const buf=await withTimeout(client.downloadMedia(msg,{thumb:opt}),8000);
       if(buf&&buf.length)return URL.createObjectURL(new Blob([buf],{type:'image/jpeg'}));
     }catch(e){
-      if(isFloodErr(e)){thumbPauseUntil=Date.now()+3500;thumbSlowUntil=Date.now()+15000;break;}
-    }
-  }
-  // 图片：缩略图都失败时下载原图兜底；视频绝不下载整段（这是之前卡顿/变灰的主因）
-  if((info.type==='image'||info.type==='gif')&&Date.now()>=thumbPauseUntil){
-    try{
-      const buf=await withTimeout(client.downloadMedia(msg),25000);
-      if(buf&&buf.length)return URL.createObjectURL(new Blob([buf],{type:info.mime||'image/jpeg'}));
-    }catch(e){
-      if(isFloodErr(e)){thumbPauseUntil=Date.now()+3500;thumbSlowUntil=Date.now()+15000;}
+      if(isFloodErr(e)){thumbPauseUntil=Date.now()+2500;thumbSlowUntil=Date.now()+10000;break;}
     }
   }
   return null;
@@ -515,21 +569,55 @@ function settleThumb(task,url){
     thumbWaiters.delete(task.key);
     return;
   }
-  // 失败：显示占位但保留等待队列，按 3s/6s/12s/24s 退避重试，冷却到期后仍会自动再试
   for(const n of arr){ if(n&&n.isConnected)setThumbFallback(n,task.info); }
   task.fails=(task.fails||0)+1;
-  const delay=Math.min(24000,3000*Math.pow(2,task.fails-1));
+  if(task.fails>2){
+    // 连续失败：给一个有期限的短暂冷却，到期自动重新加载原节点，不永久拉黑、无需手动刷新
+    thumbCooldown.set(task.key,Date.now()+8000);
+    const nodes=(thumbWaiters.get(task.key)||[]).filter(n=>n&&n.isConnected);
+    thumbWaiters.delete(task.key);
+    setTimeout(()=>{
+      thumbCooldown.delete(task.key);
+      for(const n of nodes)loadThumb(n,task.msg,true);
+    },8200);
+    return;
+  }
+  const delay=task.fails===1?1200:2500;
   thumbCooldown.set(task.key,Date.now()+delay);
   setTimeout(()=>{
     if(!thumbWaiters.has(task.key))return;
     thumbQueue.push(task);pumpThumbQueue();
-  },delay+300);
+  },delay+100);
+}
+function thumbPriority(task){
+  const arr=thumbWaiters.get(task.key)||[];
+  let best=3;
+  const vh=innerHeight||800;
+  for(const n of arr){
+    if(!n||!n.isConnected)continue;
+    const r=n.getBoundingClientRect();
+    if(r.bottom>=0&&r.top<=vh)best=Math.min(best,Math.abs((r.top+r.bottom)/2-vh/2)/100000);
+    else best=Math.min(best,1+Math.min(Math.abs(r.top),Math.abs(r.bottom-vh))/100000);
+  }
+  return best;
+}
+function pickThumbTask(){
+  // 丢弃已滑出 DOM 的排队任务，避免旧屏幕浪费带宽
+  for(let i=thumbQueue.length-1;i>=0;i--){
+    const arr=thumbWaiters.get(thumbQueue[i].key)||[];
+    if(!arr.some(n=>n&&n.isConnected)){thumbWaiters.delete(thumbQueue[i].key);thumbQueue.splice(i,1);}
+  }
+  if(thumbQueue.length>1){
+    for(const t of thumbQueue)t._p=thumbPriority(t);
+    thumbQueue.sort((a,b)=>a._p-b._p);
+  }
+  return thumbQueue.shift()||null;
 }
 function pumpThumbQueue(){
-  if(Date.now()<thumbPauseUntil){setTimeout(pumpThumbQueue,800);return;}
-  const conc=Date.now()<thumbSlowUntil?2:THUMB_CONC;
+  if(Date.now()<thumbPauseUntil){setTimeout(pumpThumbQueue,600);return;}
+  const conc=Date.now()<thumbSlowUntil?4:THUMB_CONC;
   while(thumbRunning<conc&&thumbQueue.length){
-    const task=thumbQueue.shift();
+    const task=pickThumbTask();if(!task)break;
     thumbRunning++;
     fetchThumb(task).then(url=>{
       settleThumb(task,url);
@@ -1992,7 +2080,7 @@ function renderNetdisk(cat){
   el.netdiskGrid.className='grid-mode';
   if(!list.length){el.netdiskGrid.innerHTML='<div class="empty-hint">'+(q?'未找到匹配的文件':'暂无文件')+'</div>';return;}
   // 仅九宫格；不显示日期分隔。首批 60 张，滚动时继续追加
-  nvRenderLimit=Math.min(list.length,60);
+  nvRenderLimit=Math.min(list.length,36);
   appendNkGridCards(list,0,nvRenderLimit);
 }
 // 滚动分批加载（九宫格）
@@ -2001,7 +2089,7 @@ el.netdiskGrid.addEventListener('scroll',()=>{
   if(nvRenderLimit>=netdiskRenderedList.length)return;
   const g=el.netdiskGrid;
   if(g.scrollTop+g.clientHeight>=g.scrollHeight-600){
-    const from=nvRenderLimit;nvRenderLimit=Math.min(netdiskRenderedList.length,from+60);
+    const from=nvRenderLimit;nvRenderLimit=Math.min(netdiskRenderedList.length,from+36);
     appendNkGridCards(netdiskRenderedList,from,nvRenderLimit);
   }
 });
@@ -2118,8 +2206,8 @@ function nvFilteredMedia(){
   return list.filter(m=>{const i=mediaInfo(m);return i&&(i.type==='image'||i.type==='video'||i.type==='gif');});
 }
 let nvDir=1;
-const nvHeads=new Map();   // idx -> {blob,mime} 预先下好的视频头部，切换时秒开
-const NV_HEAD=1024*1024;
+const nvHeads=new Map();   // idx -> {chunks,got} 预取的视频头部原始字节，切换时秒开且零重复下载
+const NV_HEAD=256*1024;    // 相邻视频只预取 256KB（够起播），减少预载、把带宽留给当前播放
 function openNetdiskViewer(idx){
   nvList=nvFilteredMedia();
   if(!nvList.length){toast('暂无图片或视频');return;}
@@ -2173,7 +2261,7 @@ function applyNvSrc(nd,url,complete){
   v.addEventListener('loadedmetadata',restore,{once:true});
   v.src=url;
 }
-// 预取相邻项：图片直接下原图缓存；视频只下前 1MB 头部（用于切换瞬间起播），不下载整段
+// 预取相邻项：图片缓存原图；视频只取前 256KB 原始字节（用于切换瞬间起播，并在正式播放时复用，不重复下载）
 function nvPrefetchItem(idx){
   if(idx<0||idx>=nvList.length)return;
   const msg=nvList[idx];if(!msg)return;
@@ -2196,14 +2284,14 @@ function nvPrefetchItem(idx){
   (async()=>{
     try{
       const chunks=[];let got=0;
-      const iter=client.iterDownload({file:msg.media,requestSize:1048576,msgData:[nvEntity,msg.id]});
+      const iter=client.iterDownload({file:msg.media,requestSize:262144,msgData:[nvEntity,msg.id]});
       for await(const c of iter){
         chunks.push(c);got+=c.length;
         if(got>=NV_HEAD)break;
         if(idx!==nvIndex&&!nvList[idx])break;
       }
       try{await iter.close();}catch(e){}
-      if(chunks.length&&nvList[idx]&&$('netdiskViewer').classList.contains('open'))nvHeads.set(idx,{blob:new Blob(chunks,{type:info.mime||'video/mp4'})});
+      if(chunks.length&&nvList[idx]&&$('netdiskViewer').classList.contains('open'))nvHeads.set(idx,{chunks,got});
       else nvHeads.delete(idx);
     }catch(e){nvHeads.delete(idx);}
   })();
@@ -2234,17 +2322,23 @@ function nvLoad(idx,nd){
   if(nd.loading)return;   // 正在加载（含流式播放中），避免重复起流
   if(isVideo){
     makeVideo();nd.loading=true;
-    // 已有预取的头部：立即显示首帧并起播，随后由 streamVideo 从头流式续播
+    // 已有预取的 256KB 头部：立即起播并把原始字节交给 streamVideo 复用（跳过已下载部分，零重复请求）
     const h=nvHeads.get(idx);
-    let hb=512*1024;
-    if(h&&h.blob){try{applyNvSrc(nd,URL.createObjectURL(h.blob),false);nd.headSkip=NV_HEAD;hb=NV_HEAD;}catch(e){}}
+    let initialChunks=null;
+    if(h&&h.chunks&&h.chunks.length){
+      try{
+        initialChunks=h.chunks;
+        applyNvSrc(nd,URL.createObjectURL(new Blob(h.chunks,{type:mime})),false);
+        nd.headSkip=h.got;
+      }catch(e){initialChunks=null;}
+    }
     streamVideo(msg,nvEntity,{
-      holdLock:false,cacheKey:key,headBytes:hb,
+      holdLock:false,cacheKey:key,headBytes:256*1024,initialChunks,
       // 关键修复：切走后立即中止旧视频的下载，带宽全部让给新选中的视频（此前 isStale 永远为 false，旧流一直抢带宽 → 切换很慢）
       isStale:()=>idx!==nvIndex||!nvNodes.has(idx),
       onProgress:(p)=>{nd.loadRatio=p;if(idx===nvIndex)updateNvLoaded(p);},
       onPartial:(blob,got)=>{
-        // 预取头部（1MB）已起播时，首个等量分片无需再换源（否则会重载一次、闪一下）
+        // 预取头部（256KB）已起播时，首个等量分片无需再换源（否则会重载一次、闪一下）
         if(nd.headSkip&&got<=nd.headSkip)return;
         nd.headSkip=0;
         if(idx===nvIndex)applyNvSrc(nd,URL.createObjectURL(blob),false);
@@ -2302,10 +2396,10 @@ function nvRender(){
   $('nvCount').textContent=(nvIndex+1)+' / '+nvList.length;
   setTimeout(()=>{
     if(!$('netdiskViewer').classList.contains('open'))return;
-    // 只预取相邻项（前进方向优先），不下载整段，保证当前视频带宽
+    // 当前项先起播后再预取相邻（各仅 256KB 头部），不下载整段，保证当前视频带宽
     nvPrefetchItem(nvIndex+nvDir);
     nvPrefetchItem(nvIndex-nvDir);
-  },150);
+  },400);
   pruneNvNodes();
 }
 function nvMove(delta){
