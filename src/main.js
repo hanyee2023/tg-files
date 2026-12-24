@@ -3,6 +3,7 @@ import { StringSession } from 'telegram/sessions';
 import { PromisedWebSockets } from 'telegram/extensions/PromisedWebSockets';
 import { CustomFile } from 'telegram/client/uploads';
 import { NewMessage } from 'telegram/events';
+import bigInt from 'big-integer';   // gramJS iterDownload 的 offset 必须是 big-integer 对象（传 number 会抛 offset.divide is not a function）
 import _mp4boxMod from './vendor/mp4box.all.js';
 // mp4box 已内置为本地模块（src/vendor）：构建不再依赖 npm 解析该包，云端 CI 无需额外安装依赖
 const MP4Box=(_mp4boxMod&&(_mp4boxMod.createFile?_mp4boxMod:(_mp4boxMod.default||{})))||{};
@@ -21,9 +22,9 @@ function sDel(k){ try{ window.localStorage.removeItem(k); }catch(e){} try{ docum
 
 // ===== 配置 =====
 // 版本标记：F12 控制台看这行日志即可确认部署是否更新（应与最新发布说明一致）
-const BUILD='V1.2.13';
-const BUILD_TIME='2026.12.24.3';
-const BUILD_DETAIL='v2026.12.24.3 · 顶部红条屏显任何运行/加载错误(手机可直接截图) · 其余逻辑同 V1.2.11（MSE 流式播放/续传/网盘点击可播）';
+const BUILD='V1.2.14';
+const BUILD_TIME='2026.12.24.4';
+const BUILD_DETAIL='v2026.12.24.4 · 修复点视频“加载失败”：iterDownload 的 offset 必须传 big-integer（传 0 直接抛 offset.divide is not a function） · 其余同 V1.2.13';
 console.log('[tg] build', BUILD, BUILD_DETAIL);
 // 诊断：确认流式播放能力（MSE + mp4box 是否成功加载），手机上也可在控制台核对
 try{ console.log('[tg] mse='+(typeof MediaSource!=='undefined')+' mp4box='+!!(MP4Box&&MP4Box.createFile)); }catch(e){}
@@ -287,7 +288,10 @@ async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onErr
       nextSwap=got+bumpSwap();
     }
     if(onBuffer&&chunks.length)onBuffer(chunks,got);
-    const iter=client.iterDownload({file:msg.media,requestSize:262144,msgData:[entity,msg.id],offset:useOffset?startAt:0});
+    // 注意：iterDownload 的 offset 必须是 big-integer 对象（内部调用 offset.divide()）；
+    // 传普通数字会直接抛 "offset.divide is not a function" → 每次点视频都报“加载失败”。
+    // 不需要 offset 时不传该参数，让 gramJS 用自带的 BigInteger.zero 默认值。
+    const iter=client.iterDownload({file:msg.media,requestSize:262144,msgData:[entity,msg.id],offset:useOffset?bigInt(startAt):undefined});
     for await(const chunk of iter){
       if(isStale()){stale=true;try{await iter.close();}catch(e){}break;}
       let added=null;
