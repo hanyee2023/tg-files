@@ -18,9 +18,9 @@ function sDel(k){ try{ window.localStorage.removeItem(k); }catch(e){} try{ docum
 
 // ===== 配置 =====
 // 版本标记：F12 控制台看这行日志即可确认部署是否更新（应与最新发布说明一致）
-const BUILD='V1.2.3';
-const BUILD_TIME='2026.09.23.4';
-const BUILD_DETAIL='v2026.09.23.4 · 恢复媒体卡片宽度 · 视口优先缩略图队列 · 头像独立队列 · 256KB预取复用';
+const BUILD='V1.2.4';
+const BUILD_TIME='2026.09.23.5';
+const BUILD_DETAIL='v2026.09.23.5 · 频道第一段与头像补全 · 群组用户操作 · 长按菜单修正 · 128KB起播边下边播 · 全屏5图预览条';
 console.log('[tg] build', BUILD, BUILD_DETAIL);
 // 配置三级回退：构建期环境变量(VITE_*) → 页面全局 window.__TG_CONFIG → localStorage/内存
 // 这样即便直接上传未带密钥的 dist，也能在登录卡片里填一次 API_ID/HASH/代理，免去反复重新打包
@@ -226,9 +226,9 @@ function _pumpDownloads(){
 // ===== 准流式播放：分段下载视频，头部(约1.5MB)到达立即开播，之后每多下 8MB 再无缝换源续播，
 // 直到全量完成换最终源。此前只在头部换源一次，moov 在尾部的视频头部无法解码会一直黑屏到全量下完，
 // 表现为"整个视频下载完成后才会播放"。换源时消费方需恢复播放位置（见 playVideo / renderViewer）。
-const STREAM_HEAD=512*1024;   // 头部降到 512KB：更快起播，减少首次预载量
-const STREAM_STEP=8*1024*1024;
-async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onError,holdLock=true,cacheKey=null,headBytes=STREAM_HEAD,initialChunks=null}={}){
+const STREAM_HEAD=128*1024;   // 起播头降到 128KB：第一个 256KB 分片到达即开播，减少首次预载
+const STREAM_STEP=4*1024*1024;
+async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onError,holdLock=true,cacheKey=null,headBytes=STREAM_HEAD,initialChunks=null,collectChunks=null}={}){
   // holdLock=false：网盘全屏浏览预取相邻项时并行下载，不占用/不阻塞全局视频串行锁
   if(holdLock)streamHold=true;
   try{
@@ -237,24 +237,27 @@ async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onErr
     // 复用预取到的头部字节：iterDownload 仍从 0 开始，跳过已预取的前 skip 字节再拼接，
     // 既让视频立刻起播，又绝不重复下载、不产生损坏的拼接文件
     const chunks=initialChunks&&initialChunks.length?initialChunks.slice():[];
+    if(collectChunks){collectChunks.length=0;for(const c of chunks)collectChunks.push(c);}
     let skip=0;for(const c of chunks)skip+=c.length;
     let got=skip;let nextSwap=Math.max(headBytes,got);let stale=false;
     if(got>0&&got>=headBytes&&!isStale()&&onPartial&&total-got>262144){
       onPartial(new Blob(chunks,{type:mime}),got);
       nextSwap=got+Math.max(STREAM_STEP,got);
     }
-    const iter=client.iterDownload({file:msg.media,requestSize:1048576,msgData:[entity,msg.id]});
+    const iter=client.iterDownload({file:msg.media,requestSize:262144,msgData:[entity,msg.id]});
     for await(const chunk of iter){
       if(isStale()){stale=true;try{await iter.close();}catch(e){}break;}
+      let added=null;
       if(skip>0){
         if(chunk.length<=skip){skip-=chunk.length;continue;}
-        const tail=chunk.subarray(skip);skip=0;
-        chunks.push(tail);got+=tail.length;
+        added=chunk.subarray(skip);skip=0;
+        chunks.push(added);got+=added.length;
       }else{
-        chunks.push(chunk);got+=chunk.length;
+        added=chunk;chunks.push(added);got+=added.length;
       }
+      if(collectChunks)collectChunks.push(added);
       if(onProgress)onProgress(total?got/total:0,got);
-      // 头部到达先开播；之后按对数级步长换源（8MB → 16MB → 32MB…，临近结尾不换）。
+      // 头部到达先开播；之后按对数级步长换源（4MB → 8MB → 16MB…，临近结尾不换）。
       // 旧实现每 8MB 就重建一次 Blob 并重载视频，大文件会换源上百次，越播越卡。
       if(got>=nextSwap&&total-got>262144){
         nextSwap=got+Math.max(STREAM_STEP,got);
@@ -411,7 +414,7 @@ function applyAvatar(node,url){
 }
 function loadAvatarInto(node,entity){
   if(!node)return;
-  node.textContent='';node.style.backgroundImage='';
+  node.textContent='';node.style.backgroundImage='';node.style.backgroundSize='cover';node.style.backgroundPosition='center';
   if(entity){node.textContent=getInitials(chatName(entity));node.style.background=avatarBg(chatName(entity));}
   if(!client||!entity)return;
   const key=avatarKeyOf(entity);if(!key)return;
@@ -422,34 +425,43 @@ function loadAvatarInto(node,entity){
   avatarQueue.push({key,entity,fails:0});
   pumpAvatarQueue();
 }
+// 头像实体补全：从 dialogs 拿到的精简对象 / 自己伪 User 可能缺 photo 字段，
+// 直接 downloadProfilePhoto 会拒绝并永远停在文字首字母；先补成完整实体再下载。
+async function resolvePhotoEntity(ent){
+  if(!ent)return ent;
+  if(ent.photo!==undefined)return ent;
+  try{ return (await client.getEntity(ent))||ent; }catch(e){ return ent; }
+}
 function pumpAvatarQueue(){
   while(avatarRunning<AVATAR_CONC&&avatarQueue.length){
     const task=avatarQueue.shift();
     avatarRunning++;
-    client.downloadProfilePhoto(task.entity).then(buf=>{
-      if(buf&&buf.length){
-        const url=URL.createObjectURL(new Blob([buf],{type:'image/jpeg'}));
-        avatarCache.set(task.key,url);
-        avatarCooldown.delete(task.key);
-        for(const n of (avatarWaiters.get(task.key)||[]))applyAvatar(n,url);
-        avatarWaiters.delete(task.key);
-      }else{
-        // 服务端返回空 = 该账号确实没有设置头像，保留文字首字母，不重试
-        avatarWaiters.delete(task.key);
-      }
-    }).catch(()=>{
-      // 仅网络/限流失败才退避重试，避免永久停在首字母
-      const arr=(avatarWaiters.get(task.key)||[]).filter(n=>n.isConnected);
-      if(arr.length&&task.fails<2){
-        avatarWaiters.set(task.key,arr);
-        task.fails++;
-        const delay=task.fails===1?1500:5000;
-        avatarCooldown.set(task.key,Date.now()+delay);
-        setTimeout(()=>{avatarQueue.push(task);pumpAvatarQueue();},delay+100);
-      }else{
-        avatarWaiters.delete(task.key);
-      }
-    }).then(()=>{avatarRunning--;pumpAvatarQueue();});
+    Promise.resolve().then(()=>resolvePhotoEntity(task.entity))
+      .then(full=>withTimeout(client.downloadProfilePhoto(full),10000))
+      .then(buf=>{
+        if(buf&&buf.length){
+          const url=URL.createObjectURL(new Blob([buf],{type:'image/jpeg'}));
+          avatarCache.set(task.key,url);
+          avatarCooldown.delete(task.key);
+          for(const n of (avatarWaiters.get(task.key)||[]))applyAvatar(n,url);
+          avatarWaiters.delete(task.key);
+        }else{
+          // 服务端返回空 = 该账号确实没有设置头像，保留文字首字母，不重试
+          avatarWaiters.delete(task.key);
+        }
+      }).catch(()=>{
+        // 仅网络/限流失败才退避重试，避免永久停在首字母
+        const arr=(avatarWaiters.get(task.key)||[]).filter(n=>n.isConnected);
+        if(arr.length&&task.fails<2){
+          avatarWaiters.set(task.key,arr);
+          task.fails++;
+          const delay=task.fails===1?1500:5000;
+          avatarCooldown.set(task.key,Date.now()+delay);
+          setTimeout(()=>{avatarQueue.push(task);pumpAvatarQueue();},delay+100);
+        }else{
+          avatarWaiters.delete(task.key);
+        }
+      }).then(()=>{avatarRunning--;pumpAvatarQueue();});
   }
 }
 async function getSender(msg){
@@ -1215,6 +1227,25 @@ function showTgLinkModal({title,sub,avatarHtml,buttons}){
   }
   m.classList.add('open');
 }
+// 群组卡片点击用户头像/名称：弹出「加为好友 / 发送消息 / 取消」
+function showUserActionModal(user){
+  if(!user)return;
+  const name=chatName(user)||('@'+(user.username||''))||'用户';
+  const sub=[user.username?'@'+user.username:'',user.phone?user.phone:'',user.bot?'机器人':(user.contact?'已在联系人':'')].filter(Boolean).join(' · ');
+  const buttons=[];
+  if(!user.bot){
+    buttons.push([user.contact?'已在联系人':'加为好友',async()=>{
+      if(user.contact){toast('该用户已在联系人中');return;}
+      await client.invoke(new Api.contacts.AddContact({id:await client.getInputEntity(user),firstName:user.firstName||'',lastName:user.lastName||'',phone:user.phone||''}));
+      user.contact=true;toast('已添加到联系人');loadDialogs();
+    },true]);
+  }
+  buttons.push(['发送消息',()=>openChat(user),!buttons.length]);
+  buttons.push(['取消',null,false]);
+  showTgLinkModal({title:name,sub,buttons});
+  // showTgLinkModal 会重置头像容器，之后再异步加载真实头像
+  loadAvatarInto(document.getElementById('tlmAvatar'),user);
+}
 async function handleTgLink(raw){
   const info=classifyLink(raw);if(!info)return;
   if(info.kind==='invite'){
@@ -1265,26 +1296,33 @@ async function renderItem(items, prepend){
   const grp=isGroup(currentEntity);
   const bc=isBroadcast(currentEntity);
   // ── 第一段：头像 + 名称 ──
-  // 频道卡：频道头像 + 频道名称；群组卡：发送者头像 + 用户名称；自己发出：本人头像 + 名称
+  // 频道卡（含自己发的消息）：一律显示频道头像 + 频道名称 +「频道」标识；
+  // 群组卡：发送者头像 + 用户名称（点击可弹出加为好友/发送消息）；
+  // 私聊卡：对方头像 + 名称（我发出的显示本人头像 + 名称）。
+  // 此前 first.out 判断排在 bc 之前，导致自建频道里自己发的消息错显示成个人头像和自己的名字。
   let headEntity=null,headName='';
-  if(first.out){
-    try{const me=JSON.parse(sGet('tg_self')||'null');if(me)headEntity={className:'User',id:me.id,firstName:me.firstName,lastName:me.lastName,username:me.username};}catch(e){}
-    headName=(el.accName&&el.accName.textContent&&el.accName.textContent!=='未登录')?el.accName.textContent:'我';
-  }else if(bc){
+  if(bc){
     headEntity=currentEntity;headName=chatName(currentEntity);
   }else if(grp){
     const s=await getSender(first);
     headEntity=s||currentEntity;headName=chatName(headEntity);
+  }else if(first.out){
+    try{const me=JSON.parse(sGet('tg_self')||'null');if(me)headEntity={className:'User',id:me.id,firstName:me.firstName,lastName:me.lastName,username:me.username};}catch(e){}
+    headName=(el.accName&&el.accName.textContent&&el.accName.textContent!=='未登录')?el.accName.textContent:'我';
   }else{
     headEntity=currentEntity;headName=chatName(currentEntity);
   }
   if(headName||headEntity){
-    // 频道卡：频道头像 + 频道名称 +「频道」标识；群组卡：发送者头像 + 用户名称（无标识），一眼可区分
-    const sr=document.createElement('div');sr.className='msg-head '+(bc&&!first.out?'is-channel':'is-group');
+    const sr=document.createElement('div');sr.className='msg-head '+(bc?'is-channel':'is-group');
     const sa=document.createElement('div');sa.className='avatar xs';loadAvatarInto(sa,headEntity);
     const sn=document.createElement('div');sn.className='sender';sn.textContent=headName||'用户';
+    // 群组/私聊中的真实用户：标记可点击，点击头像/名称弹出联系人操作
+    if(!bc&&headEntity&&headEntity.className==='User'){
+      sa.classList.add('head-user-trigger');sn.classList.add('head-user-trigger');
+      sa._headEntity=headEntity;sn._headEntity=headEntity;
+    }
     sr.append(sa,sn);
-    if(bc&&!first.out){const tag=document.createElement('span');tag.className='head-tag';tag.textContent='频道';sr.appendChild(tag);}
+    if(bc){const tag=document.createElement('span');tag.className='head-tag';tag.textContent='频道';sr.appendChild(tag);}
     bubble.appendChild(sr);
   }
   // ── 第二段：标题 / 文字内容 / 链接（无文字则不创建该段，不占位）──
@@ -1370,6 +1408,20 @@ async function renderItem(items, prepend){
 
 // 点击：播放 / 操作 / 查看器
 el.messages.addEventListener('click',async(e)=>{
+  // 长按菜单唤醒后，吞掉紧随其后的 click，避免误打开图片/播放视频
+  const lp=e.target.closest('.msg');
+  if(lp&&lp._longPressed){lp._longPressed=false;e.preventDefault();e.stopPropagation();return;}
+  // 群组/私聊卡片：点击发送者头像或名称，弹出加为好友 / 发送消息 / 取消
+  const headUser=e.target.closest('.msg-head .head-user-trigger');
+  if(headUser){
+    e.preventDefault();e.stopPropagation();
+    let u=headUser._headEntity;
+    if(!u&&headUser.dataset.userId){
+      try{u=await client.getEntity(Number(headUser.dataset.userId));}catch(err){}
+    }
+    if(u)showUserActionModal(u);
+    return;
+  }
   const link=e.target.closest('a[data-tglink],a[data-tguser]');
   if(link){
     e.preventDefault();e.stopPropagation();
@@ -1426,7 +1478,6 @@ async function playVideo(host,msg,entity){
   const cp=playBtn.querySelector('.vp-ring-cp');
   const icon=playBtn.querySelector('.vp-icon');
   wrap.addEventListener('click',e=>e.stopPropagation());
-  let started=false;let userPaused=false;   // 边下边播控制：是否已起播 / 用户是否主动暂停
   // 左下角圆形进度 = 实时下载进度（不再有中间大进度条）
   function setLoadProgress(p){const t=Math.max(0,Math.min(1,p));cp.style.strokeDashoffset=String(94.2*(1-t));}
   function fmtDur(s){if(!s||!isFinite(s))return '0:00';const m=Math.floor(s/60);const sec=Math.floor(s%60);return m+':'+String(sec).padStart(2,'0');}
@@ -1439,9 +1490,57 @@ async function playVideo(host,msg,entity){
     else if(e&&e.name!=='AbortError')console.warn('play error',e);
   }}
 
-  playBtn.onclick=(e)=>{e.stopPropagation();if(v.paused){userPaused=false;safePlay();}else{userPaused=true;v.pause();}};
+  let started=false,userPaused=false,finished=false;
+  const pausedChunks=[];   // 保存已下载字节：暂停停载后恢复播放可零重复续传
+  let partialUrl=null;
+  // 暂停或滑走即判定为过期，立刻中止下载流并暂停视频；带宽立即让给新播放的视频
+  const isStale=()=>{
+    if(lastFocusVideo!==msg){try{v.pause();}catch(e){}return true;}
+    return userPaused;
+  };
+  function startStream(){
+    if(finished||userPaused)return;
+    streamVideo(msg,entity,{
+      isStale,headBytes:STREAM_HEAD,
+      initialChunks:pausedChunks.length?pausedChunks:null,
+      collectChunks:pausedChunks,
+      onProgress:(p)=>{if(lastFocusVideo===msg)setLoadProgress(p);},
+      onPartial:(blob)=>{
+        if(lastFocusVideo!==msg||userPaused)return;
+        const keep=v.currentTime||0;
+        if(partialUrl)URL.revokeObjectURL(partialUrl);
+        partialUrl=URL.createObjectURL(blob);
+        v.src=partialUrl;
+        v.addEventListener('loadedmetadata',()=>{try{v.currentTime=keep;}catch(e){}},{once:true});
+        // 起播点仅 128KB：首个分片到达即开播；之后边播边续载换源
+        if(!started||!userPaused){started=true;safePlay();}
+      },
+      onFull:(blob)=>{
+        if(lastFocusVideo!==msg)return;
+        finished=true;
+        const url=URL.createObjectURL(blob);mediaCache.set(key,url);
+        if(partialUrl){URL.revokeObjectURL(partialUrl);partialUrl=null;}
+        const t=v.currentTime||0;
+        v.src=url;v.addEventListener('loadedmetadata',()=>{try{v.currentTime=t;}catch(e){}},{once:true});
+        setLoadProgress(1);
+        if(!userPaused)safePlay();   // 无缝换完整源，播放位置不跳；用户已暂停则不自动恢复
+      },
+      onError:()=>{if(lastFocusVideo===msg&&!userPaused)host.innerHTML='<div class="empty-hint">❌ 播放失败</div>';}
+    });
+  }
+  const togglePlay=()=>{
+    if(v.paused){
+      userPaused=false;
+      if(mediaCache.has(key)){v.src=mediaCache.get(key);setLoadProgress(1);safePlay();}
+      else if(finished){safePlay();}
+      else{startStream();if(!started)safePlay();}
+    }else{
+      userPaused=true;v.pause();   // 暂停即停载，恢复时从已下字节续传
+    }
+  };
+  playBtn.onclick=(e)=>{e.stopPropagation();togglePlay();};
   muteBtn.onclick=(e)=>{e.stopPropagation();v.muted=!v.muted;muteBtn.innerHTML=v.muted?ICONS.mute:ICONS.volume;};
-  v.onclick=(e)=>{e.stopPropagation();if(v.paused){userPaused=false;safePlay();}else{userPaused=true;v.pause();}};
+  v.onclick=(e)=>{e.stopPropagation();togglePlay();};
   v.addEventListener('play',syncIcon);v.addEventListener('pause',syncIcon);
   v.addEventListener('timeupdate',updateTime);v.addEventListener('loadedmetadata',updateTime);
   v.addEventListener('ended',syncIcon);
@@ -1449,32 +1548,7 @@ async function playVideo(host,msg,entity){
   if(mediaCache.has(key)){ // 已缓存：直接即播，进度置满
     const url=mediaCache.get(key);v.src=url;setLoadProgress(1);safePlay();return;
   }
-  // 边下边播：头部到达先播，之后每 8MB 无缝换更大的源续播（恢复播放位置），全量完成换最终源
-  let partialUrl=null;
-  const setPartial=(blob)=>{
-    if(lastFocusVideo!==msg)return;
-    const keep=v.currentTime||0;
-    if(partialUrl)URL.revokeObjectURL(partialUrl);
-    partialUrl=URL.createObjectURL(blob);
-    v.src=partialUrl;
-    v.addEventListener('loadedmetadata',()=>{try{v.currentTime=keep;}catch(e){}},{once:true});
-    // 首次换源即起播；之后仅在“已起播且用户未主动暂停”时续播（修复：初始 paused=true 导致一直等到整段下完才播）
-    if(!started||!userPaused){started=true;safePlay();}
-  };
-  streamVideo(msg,entity,{
-    isStale:()=>lastFocusVideo!==msg,
-    onProgress:(p)=>{if(lastFocusVideo===msg)setLoadProgress(p);},
-    onPartial:(blob)=>setPartial(blob),
-    onFull:(blob)=>{
-      if(lastFocusVideo!==msg)return;
-      const url=URL.createObjectURL(blob);mediaCache.set(key,url);
-      if(partialUrl){URL.revokeObjectURL(partialUrl);partialUrl=null;}
-      const t=v.currentTime||0;
-      v.src=url;v.addEventListener('loadedmetadata',()=>{try{v.currentTime=t;}catch(e){}},{once:true});
-      setLoadProgress(1);safePlay();   // 无缝换完整源，播放位置不跳
-    },
-    onError:()=>{if(lastFocusVideo===msg)host.innerHTML='<div class="empty-hint">❌ 播放失败</div>';}
-  });
+  startStream();
 }
 
 // ===== 发送（含上传圆形进度）=====
@@ -1652,12 +1726,22 @@ async function shareMedia(msg,nameOverride){
 }
 
 // ===== 媒体查看器 =====
-function openViewer(list,idx,mode,entity){viewerList=list;viewerIndex=idx;viewerMode=mode;viewerEntity=entity||currentEntity;renderViewer();el.viewer.classList.add('open');prefetchAround();}
-// 预取相邻媒体（上一条/下一条），左右切换时秒开、不卡
+function openViewer(list,idx,mode,entity){viewerList=list;viewerIndex=idx;viewerMode=mode;viewerEntity=entity||currentEntity;renderViewer();el.viewer.classList.add('open');}
+// 预取相邻媒体：±2 的小缩略图（底部 5 图预览条秒切）+ ±1 的原图（切换即开）
 function prefetchAround(){
   const mimeFor=d=>(d.video&&d.video.mimeType)||(d.document&&d.document.mimeType)||'video/mp4';
-  for(const d of [viewerList[viewerIndex-1],viewerList[viewerIndex+1]]){
-    if(!d)continue;
+  for(let off=-2;off<=2;off++){
+    const d=viewerList[viewerIndex+off];if(!d)continue;
+    const tk=getMediaKey(viewerEntity,d,'t');
+    if(!mediaCache.has(tk)){
+      const i=mediaInfo(d);
+      if(i&&(i.type==='video'||i.type==='gif'||i.type==='image')){
+        enqueueDownload(()=>client.downloadMedia(d,{thumb:'m'}),0).then(buf=>{
+          if(buf&&buf.length)mediaCache.set(tk,URL.createObjectURL(new Blob([buf],{type:'image/jpeg'})));
+        }).catch(()=>{});
+      }
+    }
+    if(Math.abs(off)>1)continue;
     const k=getMediaKey(viewerEntity,d,'full');
     if(mediaCache.has(k))continue;
     const i=mediaInfo(d);
@@ -1669,9 +1753,36 @@ function prefetchAround(){
     }
   }
 }
+// 底部 5 个预览图：当前媒体居中第 3 位并加绿框，点击可直接跳转
+function renderViewerThumbs(){
+  const box=$('viewerThumbs');if(!box)return;
+  box.innerHTML='';
+  for(let off=-2;off<=2;off++){
+    const idx=viewerIndex+off;
+    const cell=document.createElement('div');
+    cell.className='vt-cell';
+    if(idx<0||idx>=viewerList.length){
+      cell.classList.add('empty');box.appendChild(cell);continue;
+    }
+    if(off===0)cell.classList.add('active');
+    const msg=viewerList[idx],info=mediaInfo(msg);
+    const tk=getMediaKey(viewerEntity,msg,'t');
+    if(mediaCache.has(tk))cell.style.backgroundImage=`url(${mediaCache.get(tk)})`;
+    else if(info&&(info.type==='video'||info.type==='gif'||info.type==='image')){
+      // 借用缩略图队列（视口优先、并发限流），避免与原图/视频抢带宽
+      cell._thumbMsg=msg;cell._entity=viewerEntity;loadThumb(cell,msg);
+    }
+    if(info&&info.type==='video')cell.textContent='▶';
+    else if(!info||info.type==='file'||info.type==='audio')cell.textContent='▤';
+    cell.title='第 '+(idx+1)+' 个';
+    cell.onclick=()=>{viewerIndex=idx;renderViewer();};
+    box.appendChild(cell);
+  }
+}
 let viewerToken=0;
 function renderViewer(){
   const msg=viewerList[viewerIndex];if(!msg){closeViewer();return;}
+  renderViewerThumbs();
   const info=mediaInfo(msg);const key=getMediaKey(viewerEntity,msg,'full');
   const myToken=++viewerToken;                 // 防抖：仅最新一次导航的下载生效，避免左右切换卡顿/串片
   el.viewerVideo.style.display='none';el.viewerMedia.style.display='none';el.viewerCap.textContent='';
@@ -1698,12 +1809,13 @@ function renderViewer(){
       partialUrl=URL.createObjectURL(blob);
       el.viewerVideo.src=partialUrl;
       el.viewerVideo.addEventListener('loadedmetadata',()=>{try{el.viewerVideo.currentTime=keep;}catch(e){}},{once:true});
-      // 首次换源即起播，之后续播（修复：初始 paused=true 导致一直等到整段下完才播）
-      if(!started){started=true;safePlay(el.viewerVideo);}else{safePlay(el.viewerVideo);}
+      // 首次换源即起播；之后仅用户未暂停才续播
+      if(!started){started=true;safePlay(el.viewerVideo);}else if(!el.viewerVideo.paused){safePlay(el.viewerVideo);}
     };
     // 准流式：头部到达即开播，不等整段下载；百分比实时显示
     streamVideo(msg,viewerEntity,{
-      isStale:()=>myToken!==viewerToken,
+      headBytes:STREAM_HEAD,
+      isStale:()=>{if(myToken!==viewerToken){try{el.viewerVideo.pause();}catch(e){}return true;}return false;},
       onProgress:(p)=>{if(myToken===viewerToken)el.viewerCap.textContent='缓冲中 '+Math.round(Math.min(1,p)*100)+'%';},
       onPartial:(blob)=>{setPartial(blob);if(myToken===viewerToken)el.viewerCap.textContent='';},
       onFull:(blob)=>{
@@ -1714,7 +1826,8 @@ function renderViewer(){
         el.viewerVideo.src=url;el.viewerVideo.muted=muted;
         if(t>0)el.viewerVideo.addEventListener('loadedmetadata',()=>{try{el.viewerVideo.currentTime=t;}catch(e){}},{once:true});
         el.viewerCap.textContent='';
-        safePlay(el.viewerVideo);   // 无缝换完整源，播放位置不跳
+        // 无缝换完整源；若用户已用播放器控件暂停则不自动恢复播放
+        if(!started||!el.viewerVideo.paused)safePlay(el.viewerVideo);
       },
       onError:()=>{if(myToken===viewerToken)el.viewerCap.textContent='❌ 加载失败';}
     });
@@ -1730,6 +1843,7 @@ function renderViewer(){
   }else{
     el.viewerMedia.style.display='block';el.viewerMedia.alt='[文件] '+(info?info.name:'');el.viewerCap.textContent=(info?info.name:'')+'  ·  '+fmtSize(info?info.size:0);
   }
+  prefetchAround();   // 每次切换后立刻预取相邻缩略图与原图，左右切换更跟手
 }
 function closeViewer(){el.viewer.classList.remove('open');try{el.viewerVideo.pause();el.viewerVideo.removeAttribute('src');}catch(e){}}
 el.viewerClose.onclick=closeViewer;
@@ -1980,54 +2094,100 @@ function getNetdiskFiltered(cat){
   if(q)list=list.filter(m=>displayName(m).toLowerCase().includes(q));
   return list;
 }
-// 长按：贴近卡片的简易操作气泡（不再用底部弹层）
+// 长按：贴近卡片的操作气泡（带遮罩与不透明背景，完整显示不被顶栏/屏幕裁切）
 let nkPopDown=null;
 function closeNkPop(){
-  const p=$('nkPop'); if(p)p.classList.remove('open');
+  const p=$('nkPop'),mask=$('nkPopMask');
+  if(p)p.classList.remove('open');
+  if(mask)mask.classList.remove('open');
   if(nkPopDown){document.removeEventListener('pointerdown',nkPopDown,true);nkPopDown=null;}
 }
-function showNkSheet(msg,anchor){
-  const p=$('nkPop'); if(!p)return;
+function showNkSheet(msg,anchor,actions){
+  const p=$('nkPop'),mask=$('nkPopMask'); if(!p)return;
   closeNkPop();
   p.innerHTML='';
-  const acts=[['下载',()=>downloadMedia(msg,displayName(msg),netdiskChannel),false],
-              ['重命名',()=>renameItem(msg),false],
-              ['分享',()=>shareMedia(msg,displayName(msg)),false],
-              ['删除',()=>deleteNetdiskItem(msg),true]];
+  const acts=actions||[['下载',()=>downloadMedia(msg,displayName(msg),netdiskChannel),false],
+                       ['重命名',()=>renameItem(msg),false],
+                       ['分享',()=>shareMedia(msg,displayName(msg)),false],
+                       ['删除',()=>deleteNetdiskItem(msg),true]];
   acts.forEach(([label,fn,danger])=>{
     const b=document.createElement('button');b.textContent=label;if(danger)b.className='danger';
     b.onclick=(ev)=>{ev.stopPropagation();closeNkPop();fn();};
     p.appendChild(b);
   });
-  p.classList.add('open');
-  // 定位到卡片附近：优先显示在卡片上方，空间不足则显示在下方，左右不超出屏幕
-  const card=anchor&&anchor.closest?anchor.closest('.nk-card'):null;
-  const r=(card||anchor||{left:innerWidth/2,top:innerHeight/2,width:0,height:0,bottom:innerHeight/2}).getBoundingClientRect();
-  const w=p.offsetWidth,h=p.offsetHeight;
-  let left=Math.round(Math.min(Math.max(8,r.left+r.width/2-w/2),innerWidth-w-8));
+  p.classList.add('open');if(mask)mask.classList.add('open');
+  // 定位：优先显示在卡片上方（避开顶部栏），否则下方；强制完整落在视口内
+  const card=anchor&&anchor.closest?anchor.closest('.nk-card,.msg'):null;
+  const r=(card||anchor||{left:innerWidth/2,top:innerHeight/2,right:innerWidth/2,bottom:innerHeight/2,width:0,height:0}).getBoundingClientRect();
+  const w=p.offsetWidth||148,h=p.offsetHeight||160;
   let top=Math.round(r.top-h-10);
-  if(top<8)top=Math.max(8,Math.min(Math.round(r.bottom+10),innerHeight-h-8));
+  if(top<60)top=Math.round(r.bottom+10);
+  if(top+h>innerHeight-10)top=Math.round(r.top-h-10);
+  if(top<10||top+h>innerHeight-10)top=Math.max(10,Math.min(Math.round((innerHeight-h)/2),innerHeight-h-10));
+  const left=Math.max(8,Math.min(Math.round(r.left+r.width/2-w/2),innerWidth-w-8));
   p.style.left=left+'px';p.style.top=top+'px';
-  // 点按空白处关闭（capture，避免被卡片点击拦截）
+  // 点遮罩或空白处关闭（capture，避免被卡片点击拦截）
   nkPopDown=(ev)=>{if(ev.target.closest('#nkPop'))return;closeNkPop();};
   document.addEventListener('pointerdown',nkPopDown,true);
 }
-function bindCardLongPress(card,msg){
-  let timer=null,sx=0,sy=0;
-  const clear=()=>{if(timer){clearTimeout(timer);timer=null;}};
+// 统一长按手势：600ms 且位移不超过 8px 才唤醒；单击、滑动、触摸产生的 contextmenu 均不误触发
+function bindCardLongPress(card,msg,actions){
+  let timer=null,sx=0,sy=0,active=false;
+  const clear=()=>{active=false;if(timer){clearTimeout(timer);timer=null;}};
   card._longPressed=false;
-  card.addEventListener('touchstart',e=>{
-    const t=e.touches[0];sx=t.clientX;sy=t.clientY;
-    timer=setTimeout(()=>{timer=null;card._longPressed=true;showNkSheet(msg,card);},500);
-  },{passive:true});
-  card.addEventListener('touchmove',e=>{
-    const t=e.touches[0];
-    if(Math.abs(t.clientX-sx)>10||Math.abs(t.clientY-sy)>10)clear();
-  },{passive:true});
-  card.addEventListener('touchend',clear,{passive:true});
-  card.addEventListener('touchcancel',clear,{passive:true});
-  card.oncontextmenu=e=>{e.preventDefault();showNkSheet(msg,card);};
+  card.addEventListener('pointerdown',e=>{
+    if(e.pointerType==='mouse'&&e.button!==0)return;
+    closeNkPop();
+    card._longPressed=false;active=true;sx=e.clientX;sy=e.clientY;
+    timer=setTimeout(()=>{
+      timer=null;active=false;
+      if(!card.isConnected)return;
+      card._longPressed=true;
+      try{navigator.vibrate&&navigator.vibrate(12);}catch(_){}
+      showNkSheet(msg,card,actions);
+    },600);
+  });
+  card.addEventListener('pointermove',e=>{if(active&&(Math.abs(e.clientX-sx)>8||Math.abs(e.clientY-sy)>8))clear();});
+  card.addEventListener('pointerup',clear);
+  card.addEventListener('pointercancel',clear);
+  card.addEventListener('pointerleave',clear);
+  // 仅桌面鼠标右键可呼出；触摸长按的 contextmenu 忽略，避免与 600ms 长按重复/单击误触
+  card.addEventListener('contextmenu',e=>{
+    e.preventDefault();
+    const fromTouch=e.sourceCapabilities&&e.sourceCapabilities.firesTouchEvents;
+    if(!fromTouch){card._longPressed=true;showNkSheet(msg,card,actions);}
+  });
 }
+// 对话卡片长按菜单（触屏端替代 hover 工具条）
+(function bindMessagesLongPress(){
+  let timer=null,sx=0,sy=0,target=null;
+  const clear=()=>{if(timer){clearTimeout(timer);timer=null;}target=null;};
+  el.messages.addEventListener('pointerdown',e=>{
+    if(e.pointerType==='mouse'&&e.button!==0)return;
+    closeNkPop();
+    const b=e.target.closest('.msg');if(!b)return;
+    target=b;sx=e.clientX;sy=e.clientY;
+    timer=setTimeout(async()=>{
+      timer=null;const bubble=target;target=null;
+      if(!bubble||!bubble.isConnected)return;
+      const id=parseInt(bubble.dataset.id);
+      const msg=currentMediaList.find(m=>m.id===id)||await findMsg(id);
+      if(!msg)return;
+      bubble._longPressed=true;
+      try{navigator.vibrate&&navigator.vibrate(12);}catch(_){}
+      const acts=[['查看',()=>{const idx=currentMediaList.findIndex(m=>m.id===id);if(idx>=0)openViewer(currentMediaList,idx,'chat',currentEntity);},false],
+                  ['下载',()=>downloadMedia(msg),false],
+                  ['分享',()=>shareMedia(msg),false],
+                  ['回复',()=>{el.msgInput.value='回复 #'+id+' ';el.msgInput.focus();},false],
+                  ['删除',()=>deleteMessage(id),true]];
+      showNkSheet(msg,bubble,acts);
+    },600);
+  });
+  el.messages.addEventListener('pointermove',e=>{if(timer&&(Math.abs(e.clientX-sx)>8||Math.abs(e.clientY-sy)>8))clear();});
+  el.messages.addEventListener('pointerup',clear);
+  el.messages.addEventListener('pointercancel',clear);
+  el.messages.addEventListener('scroll',()=>{clear();closeNkPop();},{passive:true});
+})();
 function observeNkThumb(node,msg){
   if(!('IntersectionObserver'in window)){loadThumb(node,msg);return;}
   if(!nkThumbObserver){
@@ -2062,7 +2222,11 @@ function appendNkGridCards(list,start,end){
     meta.innerHTML=`<span class="nk-card-type">${mediaShortType(info)}</span><span class="nk-card-size">${fmtSize(info.size)}</span>`;
     card.append(th,meta);
     bindCardLongPress(card,msg);
-    card.onclick=()=>{if(card._longPressed){card._longPressed=false;return;}netdiskOpenItem(msg);};
+    card.onclick=()=>{
+      closeNkPop();
+      if(card._longPressed){card._longPressed=false;return;}
+      netdiskOpenItem(msg);
+    };
     frag.appendChild(card);
     observeNkThumb(th,msg);
   }
@@ -2207,7 +2371,7 @@ function nvFilteredMedia(){
 }
 let nvDir=1;
 const nvHeads=new Map();   // idx -> {chunks,got} 预取的视频头部原始字节，切换时秒开且零重复下载
-const NV_HEAD=256*1024;    // 相邻视频只预取 256KB（够起播），减少预载、把带宽留给当前播放
+const NV_HEAD=128*1024;    // 相邻视频只预取 128KB（够起播），减少预载、把带宽留给当前播放
 function openNetdiskViewer(idx){
   nvList=nvFilteredMedia();
   if(!nvList.length){toast('暂无图片或视频');return;}
@@ -2333,7 +2497,7 @@ function nvLoad(idx,nd){
       }catch(e){initialChunks=null;}
     }
     streamVideo(msg,nvEntity,{
-      holdLock:false,cacheKey:key,headBytes:256*1024,initialChunks,
+      holdLock:false,cacheKey:key,headBytes:128*1024,initialChunks,
       // 关键修复：切走后立即中止旧视频的下载，带宽全部让给新选中的视频（此前 isStale 永远为 false，旧流一直抢带宽 → 切换很慢）
       isStale:()=>idx!==nvIndex||!nvNodes.has(idx),
       onProgress:(p)=>{nd.loadRatio=p;if(idx===nvIndex)updateNvLoaded(p);},
@@ -2389,7 +2553,7 @@ function nvRender(){
     }
   });
   nvLoad(nvIndex,cur);
-  if(cur.video&&cur.url&&cur.video.paused)cur.video.play().catch(()=>{});
+  if(cur.video&&cur.url&&cur.video.paused&&!cur.video.__userPaused)cur.video.play().catch(()=>{});
   updateNvLoaded(cur.loadRatio||0);
   if(cur.video)updateNvPlayed(cur.video);
   else{const t=$('csTime');if(t)t.textContent='— / —';if($('csPlayed'))$('csPlayed').style.width='0';if($('csLoaded'))$('csLoaded').style.width='0';if($('csKnob'))$('csKnob').style.left='0';}
