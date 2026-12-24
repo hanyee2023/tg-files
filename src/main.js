@@ -18,9 +18,9 @@ function sDel(k){ try{ window.localStorage.removeItem(k); }catch(e){} try{ docum
 
 // ===== 配置 =====
 // 版本标记：F12 控制台看这行日志即可确认部署是否更新（应与最新发布说明一致）
-const BUILD='V1.2.6';
-const BUILD_TIME='2026.10.29.2';
-const BUILD_DETAIL='v2026.10.29.2 · 对话内存快照秒切与增量刷新 · 卡片头图直显 · 视频换源与暂停续播修复 · 全屏相邻预取秒切';
+const BUILD='V1.2.7';
+const BUILD_TIME='2026.10.29.3';
+const BUILD_DETAIL='v2026.10.29.3 · 缩略图精确小图档位杜绝下载原文件 · 快照还原重建观察器 · 缓存淘汰不 revoke 修复灰块';
 console.log('[tg] build', BUILD, BUILD_DETAIL);
 // 配置三级回退：构建期环境变量(VITE_*) → 页面全局 window.__TG_CONFIG → localStorage/内存
 // 这样即便直接上传未带密钥的 dist，也能在登录卡片里填一次 API_ID/HASH/代理，免去反复重新打包
@@ -531,20 +531,24 @@ function extractFirstFrame(buf,mime){
   });
 }
 
-// ===== 缩略图加载队列 =====
-// ===== 缩略图加载队列（视口优先 + 轻量小图 + 滚动即跟进）=====
-// 旧版 FIFO + 并发3 + 20s超时 + 图片失败下载原图：单个卡住会堵死整队，滑动后大片灰块。
-// 现改为：① 只取 Telegram 服务端缩略图（m≈320px，单个约10~30KB，绝不下载原图/整段视频）；
-//         ② 并发 8、超时 8s；③ 队列按视口距离动态排序，当前可见永远插队优先；
-//         ④ 已滑出 DOM 的排队任务立即丢弃，把带宽全留给当前屏幕。
+// ===== 缩略图加载队列（视口优先 + 精确小图 + 滚动即跟进）=====
+// 根因复盘（媒体又变灰）：
+//   ① 旧 fetchThumb 只试 'm'/'x'。gramJS _downloadDocument 在文档没有该档位时会把
+//      fileSize 设为 doc.size、thumbSize 置空 → 实际下载「整个原视频」！8 并发全是这种
+//      假缩略图时带宽被打满、8s 超时后底层下载仍不放，整屏灰块、滑动才慢慢出。
+//      现改为从 msg.media 的 thumbs/sizes 中直接挑最小的真实 PhotoSize 对象传给
+//      downloadMedia({thumb:size})，gramJS 会精确命中该档，绝不退化成下载原文件。
+//   ② 并发 8 + 8s 超时易触发 Telegram 限流雪崩；现降为并发 4、超时 12s、快速退避重试。
+//   ③ 队列按视口距离动态排序，已滑出 DOM 的任务立即丢弃，带宽留给当前屏幕。
 const thumbQueue=[];
 let thumbRunning=0;
-const THUMB_CONC=8;
+const THUMB_CONC=4;
 const thumbWaiters=new Map();    // key -> [node]
 const thumbCooldown=new Map();   // key -> 下次允许请求的时间戳（非永久黑名单）
 const thumbCacheKeys=[];
 let thumbPauseUntil=0;           // 全局限流暂停截止
 let thumbSlowUntil=0;            // 限流降速截止
+let thumbPauseTimer=null;
 function resetThumbBackoff(){
   thumbCooldown.clear();thumbPauseUntil=0;thumbSlowUntil=0;resetAvatarBackoff();
 }
@@ -555,15 +559,31 @@ function isFloodErr(e){
 function cacheThumb(key,url){
   mediaCache.set(key,url);
   if(!thumbCacheKeys.includes(key))thumbCacheKeys.push(key);
-  while(thumbCacheKeys.length>600){
+  // 注意：对话内存快照保留的 DOM 节点仍引用旧 blob URL，淘汰时若 revokeObjectURL
+  // 会让切回的卡片瞬间变灰（必须滑动才重新加载）。这里只淘汰 Map 引用，
+  // 由页面关闭时统一回收，宁可多占约 20MB 也不制造灰块。
+  while(thumbCacheKeys.length>1200){
     const k=thumbCacheKeys.shift();
-    const old=mediaCache.get(k);
-    if(old){try{URL.revokeObjectURL(old);}catch(e){}mediaCache.delete(k);}
+    mediaCache.delete(k);   // 仅删索引，不 revoke：快照 DOM 仍可能引用该 blob URL
   }
 }
 function withTimeout(p,ms){
   let t;
   return Promise.race([p,new Promise((_,rej)=>{t=setTimeout(()=>rej(new Error('thumb timeout')),ms);})]).finally(()=>clearTimeout(t));
+}
+// 挑出消息自带的最小服务端缩略图对象（缓存/内嵌图最优先，不走网络）
+function pickThumbSizes(msg){
+  const m=msg&&msg.media;if(!m)return [];
+  const container=m.document||m.photo||(m.webpage&&(m.webpage.document||m.webpage.photo));
+  const sizes=(container&&(container.thumbs||container.sizes))||[];
+  const usable=sizes.filter(s=>s&&s.className!=='PhotoPathSize'&&s.className!=='VideoSize'&&s.className!=='PhotoSizeEmpty');
+  const cached=usable.filter(s=>s.className==='PhotoCachedSize'||s.className==='PhotoStrippedSize');
+  const real=usable.filter(s=>s.className!=='PhotoCachedSize'&&s.className!=='PhotoStrippedSize');
+  const area=s=>(s.w||0)*(s.h||0)||(s.size||(s.sizes?Math.max(...s.sizes):0));
+  real.sort((a,b)=>area(a)-area(b));
+  // PhotoSizeProgressive 不能被 getThumb 当对象识别，但它有确定的 type，
+  // 传该 type 字符串可精确命中 sizes 中的这一档，不会退化成下载原文件。
+  return cached.concat(real.slice(0,3).map(s=>s.className==='PhotoSizeProgressive'?(s.type||'m'):s));
 }
 function loadThumb(node,msg,force){
   if(!node||!msg)return;
@@ -585,16 +605,15 @@ function loadThumb(node,msg,force){
   pumpThumbQueue();
 }
 async function fetchThumb(task){
-  const {msg}=task;
-  // 只取服务端现成缩略图：'m'（约320px）足够九宫格和气泡；失败再试 'x'；
-  // 绝不为预览下载原图或整段视频（这才是之前卡顿与灰块的主因，全屏时才下载原文件）
-  for(const opt of ['m','x']){
+  const sizes=pickThumbSizes(task.msg);
+  if(!sizes.length)return null;   // 服务端没有缩略图：绝不下载原图/整段视频
+  for(const size of sizes){
     if(Date.now()<thumbPauseUntil)break;
     try{
-      const buf=await withTimeout(client.downloadMedia(msg,{thumb:opt}),8000);
+      const buf=await withTimeout(client.downloadMedia(task.msg,{thumb:size}),12000);
       if(buf&&buf.length)return URL.createObjectURL(new Blob([buf],{type:'image/jpeg'}));
     }catch(e){
-      if(isFloodErr(e)){thumbPauseUntil=Date.now()+2500;thumbSlowUntil=Date.now()+10000;break;}
+      if(isFloodErr(e)){thumbPauseUntil=Date.now()+1500;thumbSlowUntil=Date.now()+6000;break;}
     }
   }
   return null;
@@ -608,20 +627,20 @@ function settleThumb(task,url){
     thumbWaiters.delete(task.key);
     return;
   }
-  for(const n of arr){ if(n&&n.isConnected)setThumbFallback(n,task.info); }
   task.fails=(task.fails||0)+1;
   if(task.fails>2){
-    // 连续失败：给一个有期限的短暂冷却，到期自动重新加载原节点，不永久拉黑、无需手动刷新
-    thumbCooldown.set(task.key,Date.now()+8000);
+    // 连续失败才显示占位图标；此前保持灰底等待快速重试，避免闪一下错误图标
+    for(const n of arr){ if(n&&n.isConnected)setThumbFallback(n,task.info); }
+    thumbCooldown.set(task.key,Date.now()+4000);
     const nodes=(thumbWaiters.get(task.key)||[]).filter(n=>n&&n.isConnected);
     thumbWaiters.delete(task.key);
     setTimeout(()=>{
       thumbCooldown.delete(task.key);
       for(const n of nodes)loadThumb(n,task.msg,true);
-    },8200);
+    },4200);
     return;
   }
-  const delay=task.fails===1?1200:2500;
+  const delay=task.fails===1?500:1200;
   thumbCooldown.set(task.key,Date.now()+delay);
   setTimeout(()=>{
     if(!thumbWaiters.has(task.key))return;
@@ -653,8 +672,11 @@ function pickThumbTask(){
   return thumbQueue.shift()||null;
 }
 function pumpThumbQueue(){
-  if(Date.now()<thumbPauseUntil){setTimeout(pumpThumbQueue,600);return;}
-  const conc=Date.now()<thumbSlowUntil?4:THUMB_CONC;
+  if(Date.now()<thumbPauseUntil){
+    if(!thumbPauseTimer)thumbPauseTimer=setTimeout(()=>{thumbPauseTimer=null;pumpThumbQueue();},600);
+    return;
+  }
+  const conc=Date.now()<thumbSlowUntil?3:THUMB_CONC;
   while(thumbRunning<conc&&thumbQueue.length){
     const task=pickThumbTask();if(!task)break;
     thumbRunning++;
@@ -1021,15 +1043,17 @@ async function doSearch(){
 const chatSnapshots=new Map();   // entityId -> {frag,mediaList,oldestId,scrollTop,atBottom,latestId,savedAt}
 const CHAT_SNAP_MAX=8;
 let chatNavToken=0;              // 对话导航代次：快速连续切换时废弃旧对话的异步加载/增量同步
-function refreshVisibleThumbs(){
-  requestAnimationFrame(()=>{
+function refreshVisibleThumbs(immediate){
+  const run=()=>{
     const box=el.messages.getBoundingClientRect();
     el.messages.querySelectorAll('.msg-media,.album-cell').forEach(n=>{
       if(!n._thumbMsg)return;
       const r=n.getBoundingClientRect();
       if(r.bottom>=box.top-600&&r.top<=box.bottom+600)loadThumb(n,n._thumbMsg);
     });
-  });
+  };
+  if(immediate)run();   // 切回对话时立刻发起请求，不必等下一帧
+  requestAnimationFrame(run);
 }
 function saveChatSnapshot(){
   if(!currentEntity||!el.messages.querySelector('.row'))return;
@@ -1061,7 +1085,15 @@ function restoreChatSnapshot(snap){
   el.messages.scrollTop=snap.scrollTop;
   requestAnimationFrame(()=>{el.messages.scrollTop=snap.scrollTop;refreshScrollBtn();});
   refreshScrollBtn();
-  refreshVisibleThumbs();
+  // 关键：DOM 经 DocumentFragment 移出再还原后，IntersectionObserver 不会再回调，
+  // 必须显式重建观察，并立即补触发视口内缩略图，否则切回后整屏灰块。
+  ensureObserver();
+  el.messages.querySelectorAll('.msg-media,.album-cell').forEach(n=>{
+    if(!n._thumbMsg)return;
+    lazyObserver.unobserve(n);
+    lazyObserver.observe(n);
+  });
+  refreshVisibleThumbs(true);
 }
 async function syncChatDelta(snap,myNav){
   const ent=currentEntity;
@@ -1158,7 +1190,7 @@ async function loadMessages(myNav=chatNavToken){
       el.messages.scrollTop=el.messages.scrollHeight;
     }
     // 保险：主动补触发视口附近缩略图，避免个别浏览器 IntersectionObserver 首次不回调导致整屏灰块
-    refreshVisibleThumbs();
+    refreshVisibleThumbs(true);
     return ok;
   };
   let lastErr=null;
