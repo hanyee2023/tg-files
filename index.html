@@ -92,6 +92,15 @@
   .msg-media img{display:block;width:100%;max-width:340px;border-radius:10px;}
   .msg-media video{width:100%;max-width:340px;border-radius:10px;background:#000;display:block;}
   .lazy-ph{width:100%;height:0;padding-bottom:75%;background:var(--tg-attach);border-radius:10px;background-size:cover;background-position:center;background-repeat:no-repeat;}
+  /* 对话中的媒体卡片：去掉独立圆角与左右留白，媒体区贴满气泡（圆角由气泡统一裁切） */
+  .msg.has-media{padding:0;}
+  .msg.has-media>.text{padding:6px 12px 0;}
+  .msg.has-media>.sender-row{padding:6px 12px 0;}
+  .msg.has-media .msg-media{margin-top:0;width:min(340px,72vw);max-width:100%;border-radius:0;min-height:0;}
+  .msg.has-media .msg-media img,.msg.has-media .msg-media video,.msg.has-media .lazy-ph{border-radius:0;}
+  .msg.has-media .vp-wrap{border-radius:0;}
+  .msg.has-media .msg-foot{padding:2px 12px 4px;}
+  .msg.has-media .msg-actions{overflow:visible;}
   .play-overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.28);cursor:pointer;}
   .play-overlay svg{width:54px;height:54px;filter:drop-shadow(0 2px 4px rgba(0,0,0,.5));}
   .media-size{position:absolute;left:6px;bottom:6px;background:rgba(0,0,0,.55);color:#fff;font-size:11px;padding:2px 7px;border-radius:10px;z-index:2;}
@@ -148,7 +157,8 @@
   /* 设置面板（左侧） */
   .slide-panel{position:fixed;top:0;left:0;height:100vh;width:340px;max-width:90vw;background:var(--tg-panel);box-shadow:4px 0 20px rgba(0,0,0,.18);z-index:60;display:flex;flex-direction:column;transform:translateX(-100%);transition:transform .22s ease;}
   .slide-panel.open{transform:translateX(0);}
-  .panel-head{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid var(--tg-border);font-size:17px;font-weight:600;}
+  .panel-head{display:flex;align-items:center;gap:10px;padding:5px 12px;border-bottom:1px solid var(--tg-border);font-size:15px;font-weight:600;min-height:44px;}
+  .panel-head .icon-btn{width:34px;height:34px;}
   .panel-head .spacer{flex:1;}
 
   /* 头像区：位于页内随内容滚动，蓝底压低、圆头像突出蓝底约1/3 */
@@ -157,10 +167,18 @@
   #accountHeader .a-name{font-size:17px;font-weight:700;}
   #accountHeader .a-sub{font-size:12px;opacity:.85;}
   #accountHeader .acc-text{display:flex;flex-direction:column;justify-content:center;margin-left:74px;padding-bottom:2px;}
+  /* 退出登录：移到头像区右侧，不再占用「账号」分组 */
+  .acc-logout{margin-left:auto;position:relative;z-index:3;color:#fff;font-size:12px;font-weight:600;padding:6px 11px;border-radius:15px;background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.4);flex:0 0 auto;white-space:nowrap;}
+  .acc-logout:active{background:rgba(255,255,255,.32);}
 
   .panel-body{flex:1;overflow-y:auto;padding:0 0 16px;}
   .section-title{padding:16px 16px 8px;font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--tg-sub);font-weight:600;border-top:1px solid var(--tg-border);margin-top:6px;}
   .section-title:first-of-type{border-top:none;margin-top:0;}   /* 头像区下方第一组不重复加线 */
+  /* 可折叠分组标题（外观默认折叠） */
+  .section-title.collapsible{display:flex;align-items:center;justify-content:space-between;cursor:pointer;user-select:none;padding-top:14px;padding-bottom:10px;}
+  .section-title.collapsible .chev{width:16px;height:16px;transition:transform .18s;flex:0 0 auto;}
+  .section-title.collapsible.open .chev{transform:rotate(180deg);}
+  .section-body.collapsed{display:none;}
   .opt{display:flex;align-items:center;gap:14px;padding:12px 16px;transition:background .12s;}
   .opt:hover{background:var(--tg-hover);}
   .opt .ico{width:26px;height:26px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;color:var(--tg-blue);}
@@ -211,17 +229,6 @@
   .fab:hover{filter:brightness(1.08);}
   .fab svg{width:26px;height:26px;}
 
-  /* 卡片右上角“更多”操作按钮（列表模式）+ 弹出菜单 */
-  .nk-row{position:relative;}
-  .nk-act{position:absolute;top:6px;right:6px;width:30px;height:30px;border-radius:50%;background:rgba(0,0,0,.45);color:#fff;display:flex;align-items:center;justify-content:center;font-size:20px;line-height:1;border:none;cursor:pointer;z-index:4;}
-  .nk-act:hover{background:rgba(0,0,0,.65);}
-  .nk-row .nk-act{top:50%;transform:translateY(-50%);}
-  .card-menu{position:fixed;z-index:260;background:var(--tg-panel);border-radius:12px;box-shadow:0 6px 24px rgba(0,0,0,.25);padding:6px;min-width:150px;display:none;}
-  .card-menu.open{display:block;}
-  .card-menu button{display:flex;align-items:center;width:100%;padding:10px 12px;border-radius:8px;font-size:14px;text-align:left;color:var(--tg-text);}
-  .card-menu button:hover{background:var(--tg-hover);}
-  .card-menu button.danger{color:var(--tg-danger);}
-
   /* 视频播放按钮：左下角圆形进度条 + 播放图标 + 视频大小（去掉居中大按钮） */
   .vbtn{position:absolute;left:6px;bottom:6px;display:flex;align-items:center;gap:6px;z-index:3;cursor:pointer;}
   .vbtn-bg{position:relative;width:30px;height:30px;display:inline-block;flex:0 0 auto;}
@@ -252,7 +259,7 @@
   .vf-time{font-variant-numeric:tabular-nums;}
 
   /* 列表模式（网盘 / 媒体浏览器） */
-  #netdiskGrid.list-mode,#mediaBrowserGrid.list-mode{display:flex;flex-direction:column;gap:8px;align-content:start;}
+  #mediaBrowserGrid.list-mode{display:flex;flex-direction:column;gap:8px;align-content:start;}
   .nk-row{display:flex;align-items:center;gap:12px;background:var(--tg-panel);border-radius:10px;padding:8px 12px;cursor:pointer;box-shadow:var(--tg-shadow);}
   .nk-thumb.sm{width:48px;height:48px;padding-bottom:0;border-radius:8px;flex:0 0 auto;background:var(--tg-attach) center/cover no-repeat;position:relative;}
   .nk-meta{min-width:0;flex:1;}
@@ -303,9 +310,7 @@
   .cs-knob{position:absolute;left:0;width:13px;height:13px;border-radius:50%;background:#fff;transform:translateX(-50%);box-shadow:0 1px 5px rgba(0,0,0,.5);pointer-events:none;}
   .cs-time{color:#fff;font-size:12px;font-variant-numeric:tabular-nums;margin-left:10px;min-width:84px;text-align:right;text-shadow:0 1px 3px rgba(0,0,0,.8);}
 
-  /* 网盘九宫格：一行三列，灰线分隔 */
-  .nk-view-btn{width:34px;height:34px;flex:0 0 auto;border-radius:8px;background:var(--tg-panel-2);color:var(--tg-sub);display:flex;align-items:center;justify-content:center;}
-  .nk-view-btn svg{width:18px;height:18px;}
+  /* 网盘九宫格：一行三列，灰线分隔（仅保留九宫格，列表模式已移除） */
   #netdiskGrid.grid-mode{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--tg-border);padding:1px;align-content:start;}
   .nk-card{background:var(--tg-panel);padding:6px 6px 4px;min-width:0;display:flex;flex-direction:column;cursor:pointer;user-select:none;-webkit-touch-callout:none;}
   .nk-card-thumb{width:100%;aspect-ratio:1/1;border-radius:8px;overflow:hidden;background:var(--tg-attach) center/cover no-repeat;position:relative;}
@@ -313,15 +318,12 @@
   .nk-card-meta{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:6px 2px 1px;font-size:11px;color:var(--tg-sub);min-width:0;}
   .nk-card-type{font-weight:700;color:var(--tg-text);letter-spacing:.3px;}
   .nk-card-size{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-  /* 长按卡片底部编辑栏 */
-  #nkActionSheet{position:fixed;inset:0;z-index:380;display:none;align-items:flex-end;background:rgba(0,0,0,.4);}
-  #nkActionSheet.open{display:flex;}
-  .nk-sheet{width:100%;background:var(--tg-panel);border-radius:16px 16px 0 0;padding:10px 12px calc(14px + env(safe-area-inset-bottom));box-shadow:0 -4px 24px rgba(0,0,0,.25);}
-  .nk-sheet-title{font-size:12px;color:var(--tg-sub);padding:6px 10px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-bottom:1px solid var(--tg-border);}
-  .nk-sheet-actions{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 4px;}
-  .nk-sheet-actions button{flex:1 1 40%;padding:12px 8px;border-radius:10px;background:var(--tg-panel-2);color:var(--tg-text);font-size:14px;font-weight:600;}
-  .nk-sheet-actions button.danger{color:var(--tg-danger);}
-  .nk-sheet-cancel{width:100%;padding:12px;border-radius:10px;background:var(--tg-panel-2);color:var(--tg-sub);font-size:14px;font-weight:600;margin-top:4px;}
+  /* 长按卡片：贴近该文件的简易操作气泡（替代底部弹层） */
+  #nkPop{position:fixed;z-index:380;display:none;min-width:132px;background:var(--tg-panel);border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.3);padding:4px;}
+  #nkPop.open{display:block;}
+  #nkPop button{display:flex;align-items:center;width:100%;padding:9px 12px;border-radius:8px;font-size:14px;text-align:left;color:var(--tg-text);white-space:nowrap;}
+  #nkPop button:hover,#nkPop button:active{background:var(--tg-hover);}
+  #nkPop button.danger{color:var(--tg-danger);}
   /* 对话内可点击链接 */
   .msg-link{color:var(--tg-blue);text-decoration:underline;cursor:pointer;}
   /* 链接操作确认弹窗（加入群组/添加联系人） */
@@ -437,9 +439,10 @@
   #connOverlay .box code{background:var(--tg-panel-2);padding:1px 6px;border-radius:5px;font-size:12px;}
   #connOverlay .box .recon{margin-top:16px;padding:10px 16px;border:none;border-radius:10px;background:var(--tg-blue);color:#fff;font-size:15px;font-weight:600;cursor:pointer;}
 
-  /* 相册（一条消息多条媒体）拼图 */
-  .msg-media.album{display:grid;grid-template-columns:repeat(3,1fr);gap:2px;background:var(--tg-attach);border-radius:10px;overflow:hidden;min-width:180px;max-width:340px;margin-top:4px;}
+  /* 相册（一条消息多条媒体）拼图：两列，单数时最后一张拉伸占满两格 */
+  .msg-media.album{display:grid;grid-template-columns:repeat(2,1fr);gap:2px;background:var(--tg-attach);border-radius:10px;overflow:hidden;min-width:180px;max-width:340px;margin-top:4px;}
   .album-cell{position:relative;height:0;padding-bottom:100%;background:var(--tg-attach) center/cover no-repeat;cursor:pointer;}
+  .msg-media.album .album-cell:last-child:nth-child(odd){grid-column:span 2;padding-bottom:50%;}
   .album-cell.play::after{content:"";position:absolute;inset:0;margin:auto;width:0;height:0;border-left:18px solid #fff;border-top:11px solid transparent;border-bottom:11px solid transparent;filter:drop-shadow(0 1px 3px rgba(0,0,0,.6));}
 
   /* 登录页 */
@@ -473,8 +476,10 @@
   .cs-prev{font-size:13px;color:var(--tg-sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
   .cs-empty{color:var(--tg-sub);font-size:14px;text-align:center;padding:30px;}
   /* 屏显版本号：用于在手机上直接确认部署版本（无需 F12） */
-  /* 版本号：移到设置栏底部，去掉固定定位 */
-  #buildTag{margin:14px 16px 10px;text-align:center;font-size:11px;color:var(--tg-sub);opacity:.7;border-top:1px solid var(--tg-border);padding-top:10px;font-variant-numeric:tabular-nums;user-select:text;cursor:pointer;line-height:1.6;}
+  /* 版本号：移到设置栏底部，左侧版本+更新时间，右侧生效代理地址 */
+  #buildTag{margin:14px 16px 10px;display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:11px;color:var(--tg-sub);opacity:.75;border-top:1px solid var(--tg-border);padding-top:10px;font-variant-numeric:tabular-nums;user-select:text;cursor:pointer;line-height:1.6;}
+  #buildTag .bt-left{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  #buildTag .bt-right{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:52%;text-align:right;}
 
   /* ===== 本次增强：设置开关 / 主题色 / 下载进度 / 网盘移动端 ===== */
   /* 夜间模式 / 通用开关 */
@@ -703,8 +708,10 @@
         <div class="a-name" id="accName">未登录</div>
         <div class="a-sub" id="accSub"></div>
       </div>
+      <button id="btnLogout" class="acc-logout" title="退出当前登录账号">退出登录</button>
     </div>
-      <div class="section-title">外观</div>
+      <div class="section-title collapsible" id="secAppearance"><span>外观</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></div>
+      <div class="section-body collapsed" id="appearanceBody">
       <div class="opt">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg></span>
         <span class="label">夜间模式</span>
@@ -736,6 +743,7 @@
           <input id="bgFileInput" type="file" accept="image/*" hidden>
         </div>
       </div>
+      </div>
       <div class="section-title">下载</div>
       <div class="opt">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg></span>
@@ -746,7 +754,7 @@
       <div class="opt">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg></span>
         <span class="label">运行错误日志</span>
-        <span class="bg-file" id="btnErrClear">清空</span>
+        <span style="display:flex;align-items:center;gap:14px;flex:0 0 auto;"><span class="bg-file" id="btnErrCopy">一键复制</span><span class="bg-file" id="btnErrClear">清空</span></span>
       </div>
       <div class="err-list" id="errReportList"></div>
       <div class="section-title">网盘模式</div>
@@ -755,9 +763,7 @@
         <select id="netdiskSelect"></select>
       </div>
       <div class="opt"><button id="btnEnterNetdisk" class="primary-btn">进入网盘</button></div>
-      <div class="section-title">账号</div>
-      <div class="opt"><button id="btnLogout" class="danger-btn">退出登录</button></div>
-      <div id="buildTag"></div>
+      <div id="buildTag"><span class="bt-left"></span><span class="bt-right"></span></div>
     </div>
   </div>
 
@@ -768,9 +774,6 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
       </button>
       <div class="nk-title">我的网盘</div>
-      <button id="btnNetdiskView" class="nk-view-btn" title="切换列表/九宫格">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-      </button>
       <div class="nk-search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
         <input id="netdiskSearchInput" placeholder="搜索文件" autocomplete="off">
@@ -781,7 +784,6 @@
       <button data-cat="video">视频</button>
       <button data-cat="image">图片</button>
       <button data-cat="audio">音频</button>
-      <button data-cat="document">文档</button>
       <button data-cat="file">文件</button>
     </div>
     <div id="netdiskGrid"></div>
@@ -789,7 +791,6 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
     </button>
     <input id="netdiskFileInput" type="file" multiple hidden>
-    <div id="nkCardMenu" class="card-menu"></div>
   </div>
 
   <!-- 全局连接错误浮层（网盘为主界面后，连接失败需全局可见） -->
@@ -837,6 +838,9 @@
         <button class="nv-btn" id="nvShare" title="分享">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5 8.6 10.5"/></svg>
         </button>
+        <button class="nv-btn" id="nvDownload" title="下载">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
+        </button>
       </div>
       <button class="nv-btn" id="nvMute" title="点击切换声音">
         <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M19 5a10 10 0 0 1 0 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line class="mute-slash" x1="3" y1="3" x2="21" y2="21" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
@@ -881,14 +885,8 @@
     </div>
   </div>
 
-  <!-- 网盘卡片长按底部编辑栏 -->
-  <div id="nkActionSheet">
-    <div class="nk-sheet">
-      <div class="nk-sheet-title" id="nkSheetTitle"></div>
-      <div class="nk-sheet-actions" id="nkSheetActions"></div>
-      <button class="nk-sheet-cancel" id="nkSheetCancel">取消</button>
-    </div>
-  </div>
+  <!-- 网盘卡片长按：贴近卡片的简易操作气泡 -->
+  <div id="nkPop"></div>
 
   <!-- 链接操作弹窗（加入群组 / 添加联系人） -->
   <div id="tgLinkModal">
