@@ -3,9 +3,9 @@ import { StringSession } from 'telegram/sessions';
 import { PromisedWebSockets } from 'telegram/extensions/PromisedWebSockets';
 import { CustomFile } from 'telegram/client/uploads';
 import { NewMessage } from 'telegram/events';
-import * as _mp4boxPkg from 'mp4box';
-// mp4box 是 CJS/UMD 包：Vite 下可能挂在命名空间或 default 上
-const MP4Box=(_mp4boxPkg&&(_mp4boxPkg.createFile?_mp4boxPkg:(_mp4boxPkg.default||{})))||{};
+import _mp4boxMod from './vendor/mp4box.all.js';
+// mp4box 已内置为本地模块（src/vendor）：构建不再依赖 npm 解析该包，云端 CI 无需额外安装依赖
+const MP4Box=(_mp4boxMod&&(_mp4boxMod.createFile?_mp4boxMod:(_mp4boxMod.default||{})))||{};
 
 // ===== 安全存储兜底（必须在所有 localStorage 访问之前）=====
 // 部分手机浏览器/WebView（隐私模式、拦截 Cookie、国内"极速"内核）访问 localStorage 会直接抛
@@ -21,9 +21,9 @@ function sDel(k){ try{ window.localStorage.removeItem(k); }catch(e){} try{ docum
 
 // ===== 配置 =====
 // 版本标记：F12 控制台看这行日志即可确认部署是否更新（应与最新发布说明一致）
-const BUILD='V1.2.10';
-const BUILD_TIME='2026.10.30.1';
-const BUILD_DETAIL='v2026.10.30.1 · 改用 MSE 流式播放(不再截断解码暂停) · 续传 offset 不重复下载 · 网盘点击屏幕可播 · 完整缓存上限防OOM';
+const BUILD='V1.2.11';
+const BUILD_TIME='2026.12.24.1';
+const BUILD_DETAIL='v2026.12.24.1 · 修复云端构建：mp4box 改为内置模块(不再依赖 npm 解析，CI 零额外依赖) · MSE 流式播放 / offset 续传 / 网盘点击可播 逻辑不变';
 console.log('[tg] build', BUILD, BUILD_DETAIL);
 // 诊断：确认流式播放能力（MSE + mp4box 是否成功加载），手机上也可在控制台核对
 try{ console.log('[tg] mse='+(typeof MediaSource!=='undefined')+' mp4box='+!!(MP4Box&&MP4Box.createFile)); }catch(e){}
