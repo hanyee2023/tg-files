@@ -18,9 +18,9 @@ function sDel(k){ try{ window.localStorage.removeItem(k); }catch(e){} try{ docum
 
 // ===== 配置 =====
 // 版本标记：F12 控制台看这行日志即可确认部署是否更新（应与最新发布说明一致）
-const BUILD='V1.2';
-const BUILD_TIME='2026.09.23.1';
-const BUILD_DETAIL='v2026.09.23.1 · 设置折叠/退出登录外移/版本条 · 网盘仅九宫格+全屏下载 · 对话媒体满宽 · 图片视频加载优化';
+const BUILD='V1.2.1';
+const BUILD_TIME='2026.12.24.2';
+const BUILD_DETAIL='v2026.12.24.2 · 版本条贴底 · 对话卡片四段式统一 · 修复媒体加载失败与刷新才显示';
 console.log('[tg] build', BUILD, BUILD_DETAIL);
 // 配置三级回退：构建期环境变量(VITE_*) → 页面全局 window.__TG_CONFIG → localStorage/内存
 // 这样即便直接上传未带密钥的 dist，也能在登录卡片里填一次 API_ID/HASH/代理，免去反复重新打包
@@ -305,18 +305,16 @@ function fmtSize(b){if(!b)return'';if(b<1024)return b+'B';if(b<1048576)return (b
 function getMediaKey(entity,msg,suffix){if(!entity||!msg)return null;return `${entity.id}:${msg.id}:${suffix}`;}
 function setThumbFallback(node,info){
   if(!node||!info)return;
-  const vbtn=node.querySelector('.vbtn');
-  const overlay=node.querySelector('.play-overlay');
   const map={video:ICONS.video,image:ICONS.image,gif:ICONS.image,audio:ICONS.audio,file:ICONS.file};
   const icon=map[info.type]||ICONS.file;
-  node.innerHTML='';
-  const wrap=document.createElement('div');
-  wrap.style.cssText='display:flex;flex-direction:column;align-items:center;gap:6px;color:var(--tg-sub);padding:10px;text-align:center;';
-  wrap.innerHTML=`${icon}<span style="font-size:11px;max-width:100%;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(info.name)}</span>`;
-  node.appendChild(wrap);
-  if(vbtn)node.appendChild(vbtn);
-  if(overlay)node.appendChild(overlay);
-  node.style.background='var(--tg-attach)';
+  // 保留 .lazy-ph / .vbtn / .play-overlay：仅替换占位内容，后续加载成功即可直接显示，不会破坏结构
+  const ph=node.querySelector('.lazy-ph');
+  const host=ph||node;
+  host.querySelectorAll('.thumb-fb').forEach(x=>x.remove());
+  if(!ph)node.style.background='var(--tg-attach) center/cover no-repeat';
+  const wrap=document.createElement('div');wrap.className='thumb-fb';
+  wrap.innerHTML=`${icon}${ph?'':`<span style="font-size:11px;max-width:100%;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(info.name)}</span>`}`;
+  host.appendChild(wrap);
 }
 function fmtTime(ts){if(!ts)return'';const d=new Date(ts*1000);const p=n=>String(n).padStart(2,'0');return `${p(d.getMonth()+1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;}
 // 取消息所属“天”的键（本地时区），用于跨天判断与分隔条
@@ -408,8 +406,13 @@ function ensureObserver(){
 }
 function applyThumb(node,url){
   const ph=node.querySelector('.lazy-ph');
-  if(ph){ph.style.backgroundImage=`url(${url})`;}
-  else {node.style.backgroundImage=`url(${url})`;node.style.backgroundSize='cover';node.style.backgroundPosition='center';}
+  if(ph){
+    ph.querySelectorAll('.thumb-fb').forEach(x=>x.remove());
+    ph.style.backgroundImage=`url(${url})`;
+  }else{
+    node.querySelectorAll('.thumb-fb').forEach(x=>x.remove());
+    node.style.backgroundImage=`url(${url})`;node.style.backgroundSize='cover';node.style.backgroundPosition='center';
+  }
   // 注意：不要在这里用自然宽高比覆盖 aspect-ratio，否则会破坏网盘正方形封面 / 列表布局的既定比例
 }
 // 从完整视频中提取首帧（保留工具函数；为避免拖慢加载，缩略图流程已不再下载整段视频）
@@ -428,15 +431,26 @@ function extractFirstFrame(buf,mime){
 }
 
 // ===== 缩略图加载队列 =====
-// 旧实现：每个可见卡片各自并发下载，且失败后会「下载整段视频」再截首帧 —— 几十个卡片同时抢带宽，
-// Telegram 限流后大量缩略图永久变灰、滚动也加载不出来。
-// 新实现：统一队列 + 并发上限 4 + 失败延迟重试一次；视频只取服务端缩略图（永不下载整段）。
+// 关键修复（媒体全灰、刷新才恢复）：
+// 1) 旧版用 thumbFailed 永久黑名单，只要首屏建连慢/Telegram 限流导致一次失败，该消息就永久变灰直到刷新页面。
+//    现改为「指数退避 + 有期限冷却」，失败后自动重试，且切换对话/进入网盘会重置冷却，无需刷新。
+// 2) 旧版并发 4 且 12s 超时，首屏同时抢带宽极易触发 FLOOD_WAIT 造成整批雪崩。
+//    现降并发到 3、超时放宽到 20s，识别限流后全局暂停并降速，避免雪崩。
+// 3) 每个媒体节点绑定 _entity，避免快速切换对话时旧 observer 回调用新实体下载旧消息。
 const thumbQueue=[];
 let thumbRunning=0;
-const THUMB_CONC=4;
-const thumbWaiters=new Map();   // key -> [node]
-const thumbFailed=new Set();
+const THUMB_CONC=3;
+const thumbWaiters=new Map();    // key -> [node]
+const thumbCooldown=new Map();   // key -> 下次允许请求的时间戳（非永久黑名单）
 const thumbCacheKeys=[];
+let thumbPauseUntil=0;           // 全局限流暂停截止
+let thumbSlowUntil=0;            // 限流降速截止
+function resetThumbBackoff(){
+  thumbCooldown.clear();thumbPauseUntil=0;thumbSlowUntil=0;
+}
+function isFloodErr(e){
+  return /FLOOD|Too Many|429|timeout|Timed out/i.test(String(e&&e.message||e||''));
+}
 function cacheThumb(key,url){
   mediaCache.set(key,url);
   if(!thumbCacheKeys.includes(key))thumbCacheKeys.push(key);
@@ -449,56 +463,72 @@ function cacheThumb(key,url){
 function withTimeout(p,ms){
   return Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(new Error('thumb timeout')),ms))]);
 }
-function loadThumb(node,msg){
+function loadThumb(node,msg,force){
   if(!node||!msg)return;
   const info=mediaInfo(msg); if(!info)return;
   const entity=(node._entity||currentEntity);
   if(!entity){setThumbFallback(node,info);return;}
   const key=getMediaKey(entity,msg,'t');
   if(mediaCache.has(key)){applyThumb(node,mediaCache.get(key));return;}
-  if(thumbFailed.has(key)){setThumbFallback(node,info);return;}
+  const until=thumbCooldown.get(key)||0;
+  if(until>Date.now()&&!force){
+    // 冷却期：到点自动再试，绝不永久变灰
+    setTimeout(()=>{if(node.isConnected)loadThumb(node,msg,true);},Math.max(300,until-Date.now()+200));
+    return;
+  }
+  thumbCooldown.delete(key);
   let arr=thumbWaiters.get(key);
   if(arr){ arr.push(node); return; }
   arr=[node];thumbWaiters.set(key,arr);
-  thumbQueue.push({key,msg,entity,info,retried:false});
+  thumbQueue.push({key,msg,entity,info,fails:0});
   pumpThumbQueue();
 }
 async function fetchThumb(task){
   const {msg,info}=task;
   // 只取 Telegram 现成缩略图（'m' 约 320px 足够九宫格/聊天气泡），失败再试 'x'
   for(const opt of ['m','x']){
+    if(Date.now()<thumbPauseUntil)break;
     try{
-      const buf=await withTimeout(client.downloadMedia(msg,{thumb:opt}),12000);
+      const buf=await withTimeout(client.downloadMedia(msg,{thumb:opt}),20000);
       if(buf&&buf.length)return URL.createObjectURL(new Blob([buf],{type:'image/jpeg'}));
-    }catch(e){ /* 继续下一个尺寸 */ }
+    }catch(e){
+      if(isFloodErr(e)){thumbPauseUntil=Date.now()+3500;thumbSlowUntil=Date.now()+15000;break;}
+    }
   }
   // 图片：缩略图都失败时下载原图兜底；视频绝不下载整段（这是之前卡顿/变灰的主因）
-  if(info.type==='image'||info.type==='gif'){
+  if((info.type==='image'||info.type==='gif')&&Date.now()>=thumbPauseUntil){
     try{
-      const buf=await withTimeout(client.downloadMedia(msg),20000);
+      const buf=await withTimeout(client.downloadMedia(msg),25000);
       if(buf&&buf.length)return URL.createObjectURL(new Blob([buf],{type:info.mime||'image/jpeg'}));
-    }catch(e){}
+    }catch(e){
+      if(isFloodErr(e)){thumbPauseUntil=Date.now()+3500;thumbSlowUntil=Date.now()+15000;}
+    }
   }
   return null;
 }
 function settleThumb(task,url){
   const arr=thumbWaiters.get(task.key)||[];
   if(url){
+    thumbCooldown.delete(task.key);
     cacheThumb(task.key,url);
     for(const n of arr){ if(n&&n.isConnected)applyThumb(n,url); }
     thumbWaiters.delete(task.key);
-  }else if(!task.retried){
-    // 首次失败：5 秒后重试一次（多为瞬时限流/网络抖动），期间保留等待节点
-    task.retried=true;
-    setTimeout(()=>{thumbQueue.push(task);pumpThumbQueue();},5000);
-  }else{
-    thumbFailed.add(task.key);
-    for(const n of arr){ if(n&&n.isConnected)setThumbFallback(n,task.info); }
-    thumbWaiters.delete(task.key);
+    return;
   }
+  // 失败：显示占位但保留等待队列，按 3s/6s/12s/24s 退避重试，冷却到期后仍会自动再试
+  for(const n of arr){ if(n&&n.isConnected)setThumbFallback(n,task.info); }
+  task.fails=(task.fails||0)+1;
+  const delay=Math.min(24000,3000*Math.pow(2,task.fails-1));
+  thumbCooldown.set(task.key,Date.now()+delay);
+  setTimeout(()=>{
+    if(!thumbWaiters.has(task.key))return;
+    thumbQueue.push(task);pumpThumbQueue();
+  },delay+300);
 }
 function pumpThumbQueue(){
-  while(thumbRunning<THUMB_CONC&&thumbQueue.length){
+  if(Date.now()<thumbPauseUntil){setTimeout(pumpThumbQueue,800);return;}
+  const conc=Date.now()<thumbSlowUntil?2:THUMB_CONC;
+  while(thumbRunning<conc&&thumbQueue.length){
     const task=thumbQueue.shift();
     thumbRunning++;
     fetchThumb(task).then(url=>{
@@ -511,6 +541,14 @@ function pumpThumbQueue(){
     });
   }
 }
+// 点击失败占位立即重试（无需刷新页面）
+document.addEventListener('click',e=>{
+  const fb=e.target.closest&&e.target.closest('.thumb-fb');
+  if(!fb)return;
+  const host=fb.closest('.msg-media')||fb.closest('.nk-card-thumb')||fb.parentElement;
+  const msg=host&&host._thumbMsg;
+  if(msg){e.stopPropagation();e.preventDefault();loadThumb(host,msg,true);}
+},true);
 
 // ===== 认证 =====
 async function init(){
@@ -793,7 +831,7 @@ async function runChatSearch(q){
       const idx=list.length;list.push(m);
       row.onclick=()=>{el.chatSearch.classList.add('hidden');openViewer(list,idx,'chat',currentEntity);};
       el.chatSearchResults.appendChild(row);
-      if(info&&(info.type==='image'||info.type==='video'||info.type==='gif')){th._thumbMsg=m;th._cacheKey=currentEntity.id+':'+m.id;ensureObserver();lazyObserver.observe(th);loadThumb(th,m);}
+      if(info&&(info.type==='image'||info.type==='video'||info.type==='gif')){th._thumbMsg=m;th._cacheKey=currentEntity.id+':'+m.id;th._entity=currentEntity;ensureObserver();lazyObserver.observe(th);loadThumb(th,m);}
     }
   }catch(e){
     el.chatSearchLoading.style.display='none';
@@ -849,6 +887,7 @@ async function doSearch(){
 
 // ===== 打开聊天 =====
 async function openChat(entity){
+  resetThumbBackoff();   // 切换对话：清除上一对话的限流/失败冷却，保证新对话图片立即开始加载
   // 读出本对话进入前的未读数（角标数字），定位未读起点用
   const dlg=currentDialogs.find(d=>String(d.id)===String(entity.id));
   chatEnterUnread=dlg?(dlg.unread||0):0;
@@ -896,6 +935,15 @@ async function loadMessages(){
     }else{
       el.messages.scrollTop=el.messages.scrollHeight;
     }
+    // 保险：主动补触发视口附近缩略图，避免个别浏览器 IntersectionObserver 首次不回调导致整屏灰块
+    requestAnimationFrame(()=>{
+      const box=el.messages.getBoundingClientRect();
+      el.messages.querySelectorAll('.msg-media,.album-cell').forEach(n=>{
+        if(!n._thumbMsg)return;
+        const r=n.getBoundingClientRect();
+        if(r.bottom>=box.top-600&&r.top<=box.bottom+600)loadThumb(n,n._thumbMsg);
+      });
+    });
     return ok;
   };
   let lastErr=null;
@@ -1119,32 +1167,44 @@ async function renderItem(items, prepend){
   const row=document.createElement('div');row.className='row '+(first.out?'out':'in');
   const bubble=document.createElement('div');bubble.className='msg';bubble.dataset.id=first.id||'';
   const grp=isGroup(currentEntity);
-  if(!first.out&&grp){
+  const bc=isBroadcast(currentEntity);
+  // ── 第一段：头像 + 名称 ──
+  // 频道卡：频道头像 + 频道名称；群组卡：发送者头像 + 用户名称；自己发出：本人头像 + 名称
+  let headEntity=null,headName='';
+  if(first.out){
+    try{const me=JSON.parse(sGet('tg_self')||'null');if(me)headEntity={className:'User',id:me.id,firstName:me.firstName,lastName:me.lastName,username:me.username};}catch(e){}
+    headName=(el.accName&&el.accName.textContent&&el.accName.textContent!=='未登录')?el.accName.textContent:'我';
+  }else if(bc){
+    headEntity=currentEntity;headName=chatName(currentEntity);
+  }else if(grp){
     const s=await getSender(first);
-    if(s){
-      const sr=document.createElement('div');sr.className='sender-row';
-      const sa=document.createElement('div');sa.className='avatar xs';loadAvatarInto(sa,s);
-      const sn=document.createElement('div');sn.className='sender';sn.textContent=chatName(s);
-      sr.append(sa,sn);bubble.appendChild(sr);
-    }
+    headEntity=s||currentEntity;headName=chatName(headEntity);
+  }else{
+    headEntity=currentEntity;headName=chatName(currentEntity);
   }
+  if(headName||headEntity){
+    const sr=document.createElement('div');sr.className='msg-head';
+    const sa=document.createElement('div');sa.className='avatar';loadAvatarInto(sa,headEntity);
+    const sn=document.createElement('div');sn.className='sender';sn.textContent=headName||'用户';
+    sr.append(sa,sn);bubble.appendChild(sr);
+  }
+  // ── 第二段：标题 / 文字内容 / 链接（无文字则不创建该段，不占位）──
   const text=items.map(m=>m.message||'').filter(Boolean).join('\n');
-  if(text)bubble.innerHTML+=`<div class="text">${renderRichText(text,first.entities)}</div>`;
-  // 注册底层消息（供查看器 / 点击播放导航）；记住第一条索引
-  const startIdx=currentMediaList.length;
+  // 用 insertAdjacentHTML 而非 innerHTML+=：后者会重建已插入的第一段头像节点，导致异步头像加载写进废弃节点
+  if(text)bubble.insertAdjacentHTML('beforeend',`<div class="text">${renderRichText(text,first.entities)}</div>`);
+  // 注册底层消息（供查看器 / 点击播放导航）
   if(prepend){ for(let i=items.length-1;i>=0;i--)currentMediaList.unshift(items[i]); }
   else { for(const m of items)currentMediaList.push(m); }
-  // 纯文字消息 mediaInfo 返回 null，必须判空：否则下方 info.type 会抛 TypeError，
-  // 被 loadMessages 的单条 try/catch 吞掉 → 整条文字消息被静默跳过
+  // 纯文字消息 mediaInfo 返回 null；unknown（位置/联系人等不支持的媒体）也不创建媒体段，避免空占位
   const info0=items.length===1?mediaInfo(items[0]):null;
-  const hasMedia=items.length>1||info0!=null;
+  const hasMedia=items.length>1||(info0!=null&&info0.type!=='unknown');
   if(hasMedia)bubble.classList.add('has-media');
   if(hasMedia){
     const media=document.createElement('div');media.className='msg-media'+(items.length>1?' album':'');
     if(items.length===1){
       const msg=items[0];const info=info0;
       const key=currentEntity.id+':'+msg.id;
-      media._thumbMsg=msg;media._cacheKey=key;
+      media._thumbMsg=msg;media._cacheKey=key;media._entity=currentEntity;
       if(info&&(info.type==='image'||info.type==='video'||info.type==='gif')){
       const ph=document.createElement('div');ph.className='lazy-ph';media.appendChild(ph);
       if(info.type==='video'){
@@ -1165,7 +1225,7 @@ async function renderItem(items, prepend){
       const info=mediaInfo(m);
       const cell=document.createElement('div');cell.className='album-cell';
       if(info&&(info.type==='video'||info.type==='gif'))cell.classList.add('play');
-      cell._thumbMsg=m;cell._cacheKey=currentEntity.id+':'+m.id;
+      cell._thumbMsg=m;cell._cacheKey=currentEntity.id+':'+m.id;cell._entity=currentEntity;
       media.appendChild(cell);
       ensureObserver();lazyObserver.observe(cell);
     }
@@ -1175,9 +1235,9 @@ async function renderItem(items, prepend){
   const acts=document.createElement('div');acts.className='msg-actions';
   acts.innerHTML=`<button class="act-btn" data-act="view" title="查看">${ICONS.view}</button><button class="act-btn" data-act="reply" title="回复">${ICONS.reply}</button><button class="act-btn" data-act="download" title="下载">${ICONS.download}</button><button class="act-btn" data-act="share" title="分享">${ICONS.share}</button><button class="act-btn del" data-act="delete" title="删除">${ICONS.del}</button>`;
   bubble.appendChild(acts);
-  // 参考官方样式：气泡底部 = 浏览量（眼睛图标）+ 时间
+  // ── 第四段：频道=观看次数+更新时间；群组=仅更新时间 ──
   const foot=document.createElement('div');foot.className='msg-foot';
-  const views=(first.views!=null&&first.views>0)?`<span class="vf-views"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>${first.views>=1000?(first.views/1000).toFixed(1)+'K':first.views}</span>`:'';
+  const views=(bc&&first.views!=null&&first.views>0)?`<span class="vf-views"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>${first.views>=1000?(first.views/1000).toFixed(1)+'K':first.views}</span>`:'';
   foot.innerHTML=`${views}<span class="vf-time">${fmtTime(first.date).split(' ')[1]||''}</span>`;
   bubble.appendChild(foot);
   row.appendChild(bubble);
@@ -1911,6 +1971,7 @@ function appendNkGridCards(list,start,end){
 }
 function renderNetdisk(cat){
   closeNkPop();
+  resetThumbBackoff();   // 重新进入/切换网盘分类：重置失败冷却，避免整页灰块
   if(nkThumbObserver)nkThumbObserver.disconnect();
   const q=($('netdiskSearchInput').value||'').trim().toLowerCase();
   const list=getNetdiskFiltered(cat);
