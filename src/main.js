@@ -22,9 +22,9 @@ function sDel(k){ try{ window.localStorage.removeItem(k); }catch(e){} try{ docum
 
 // ===== 配置 =====
 // 版本标记：F12 控制台看这行日志即可确认部署是否更新（应与最新发布说明一致）
-const BUILD='V1.2.15';
-const BUILD_TIME='2026.12.24.5';
-const BUILD_DETAIL='v2026.12.24.5 · 修复全屏静音按钮斜杠不随状态变化 · 版本诊断新增播放环境(MediaSource/ManagedMediaSource/上次管线) · 流式播放逻辑不变';
+const BUILD='V1.2.16';
+const BUILD_TIME='2026.12.25.1';
+const BUILD_DETAIL='v2026.12.25.1 · 尾部 moov 预取 + 首分片提前(30帧)：非 faststart 视频不再等 100% 才播 · 修正静音图标 · 环境变量诊断文案';
 console.log('[tg] build', BUILD, BUILD_DETAIL);
 // 诊断：确认流式播放能力（MSE + mp4box 是否成功加载），手机上也可在控制台核对
 try{ console.log('[tg] mse='+(typeof MediaSource!=='undefined')+' mp4box='+!!(MP4Box&&MP4Box.createFile)); }catch(e){}
@@ -261,7 +261,7 @@ function _pumpDownloads(){
 //      造成"点击继续无效果"。
 const STREAM_HEAD=128*1024;   // 起播头 128KB：第一个 256KB 分片到达即开播
 const STREAM_STEP=512*1024;   // 首个换源增量 512KB，之后翻倍至 8MB 封顶
-async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onError,onDone,onBuffer,holdLock=true,cacheKey=null,headBytes=STREAM_HEAD,initialChunks=null,collectChunks=null}={}){
+async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onError,onDone,onBuffer,onTailChunk=null,holdLock=true,cacheKey=null,headBytes=STREAM_HEAD,initialChunks=null,collectChunks=null}={}){
   // holdLock=false：网盘全屏浏览预取相邻项时并行下载，不占用/不阻塞全局视频串行锁
   if(holdLock)streamHold=true;
   try{
@@ -288,6 +288,32 @@ async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onErr
       nextSwap=got+bumpSwap();
     }
     if(onBuffer&&chunks.length)onBuffer(chunks,got);
+    // 尾部 moov 预取：非 faststart 的 MP4 把 moov 索引放在文件末尾，
+    // 只按 0→N 顺序下就必须等到 moov 位置（实测 2893KB）才能解析轨道 → 看起来像“加载 100% 才播”。
+    // 这里并行从尾部取 128KB（不够再扩到 512KB/1MB）提前喂给 mp4box，头部只需 48 字节就能触发 onReady，
+    // 实现真正的边加载边播；对 faststart 视频仅多花 128KB，不影响原有起播路径。
+    if(onTailChunk&&total>512*1024&&/mp4/i.test(mime)){
+      (async()=>{
+        for(const size of [128*1024,512*1024,1024*1024]){
+          if(isStale())return;
+          // 对齐到 256KB 边界：gramJS GenericDownloadIter 对非对齐 offset 会先重下再裁掉，对齐可零浪费
+          const start=Math.floor(Math.max(0,total-size)/262144)*262144;
+          let gotTail=0;
+          try{
+            const tailIter=client.iterDownload({file:msg.media,requestSize:262144,msgData:[entity,msg.id],offset:bigInt(start)});
+            for await(const ch of tailIter){
+              if(isStale()){try{await tailIter.close();}catch(e){}return;}
+              onTailChunk(start+gotTail,ch);
+              gotTail+=ch.length;
+            }
+          }catch(e){
+            if(!isStale())console.warn('[tg] tail moov prefetch error',e);
+            return;
+          }
+          if(gotTail>=size||start===0)return;
+        }
+      })();
+    }
     // 注意：iterDownload 的 offset 必须是 big-integer 对象（内部调用 offset.divide()）；
     // 传普通数字会直接抛 "offset.divide is not a function" → 每次点视频都报“加载失败”。
     // 不需要 offset 时不传该参数，让 gramJS 用自带的 BigInteger.zero 默认值。
@@ -357,7 +383,8 @@ function createMseSink(video,{isUserPaused,onLoaded,onFail}={}){
   const MSClass=(typeof ManagedMediaSource!=='undefined')?ManagedMediaSource:(typeof MediaSource!=='undefined'?MediaSource:null);
   if(!MSClass||typeof MP4Box==='undefined'||!MP4Box||typeof MP4Box.createFile!=='function')return null;
   let ms=null,file=null,objUrl=null,dead=false,open=false,fed=0,chunks=null,got=0,finished=false,ended=false,startedPlay=false;
-  const sbs=[],queues=new Map();
+  const sbs=[],queues=new Map(),tailBlocks=[],tailStarts=new Set();
+  function feedTail(){ if(!file||dead)return; for(const t of tailBlocks){ if(t.sent)continue; try{const ab=t.ab.slice(0);ab.fileStart=t.start;file.appendBuffer(ab);t.sent=true;tailStarts.add(t.start);}catch(e){fail(e);} } }
   const wantPlay=()=>{try{return isUserPaused?!isUserPaused():true;}catch(e){return true;}};
   const fail=(e)=>{ if(dead)return; dead=true; console.warn('[tg] MSE 不可用，回退整段模式：',e&&e.message||e); if(onFail)onFail(e); };
   function pump(sb){
@@ -402,7 +429,7 @@ function createMseSink(video,{isUserPaused,onLoaded,onFail}={}){
       file.onError=(e)=>fail(e);
       file.onReady=(info)=>{
         if(dead)return;
-        try{window.__moovAt=window.__moovAt||got||fed||0;}catch(e){}
+        try{const earliest=tailStarts.size?Math.min(got||Infinity,...tailStarts):(got||fed||0);window.__moovAt=window.__moovAt||Math.max(0,earliest);}catch(e){}
         try{
           const dur=info.timescale?info.duration/info.timescale:0;
           if(dur&&isFinite(dur)){try{ms.duration=dur;}catch(e){}}
@@ -414,7 +441,9 @@ function createMseSink(video,{isUserPaused,onLoaded,onFail}={}){
             queues.set(sb,{list:[]});
             sb.addEventListener('updateend',()=>pump(sb));
             sbs.push(sb);
-            try{ file.setSegmentOptions(t.id,sb,{nbSamples:300,rapAlignement:true}); }catch(e){}
+            // nbSamples 30（约 1 秒 / 一个关键帧间隔）：旧值 300 要攒够 10 秒数据才吐出首个分片，
+            // 是“必须加载很多才起播”的另一半原因
+            try{ file.setSegmentOptions(t.id,sb,{nbSamples:30,rapAlignement:true}); }catch(e){}
           }
           if(!sbs.length){ fail(new Error('MSE: 没有可用轨道'));return; }
           try{
@@ -427,12 +456,26 @@ function createMseSink(video,{isUserPaused,onLoaded,onFail}={}){
         }catch(e){ fail(e); }
       };
       file.onSegment=(id,user,buffer,sampleNum,last)=>{ enq(user,buffer); };
+      // 先喂 48 字节头（ftyp+free+mdat header，满足 MultiBufferStream.initialized 要求），
+      // 再喂尾部块（含 moov），然后由 flush() 从 48 继续顺序喂 mdat 样本
+      if(got>0){
+        const headLen=Math.min(got,48);
+        const hp=sliceChunks(chunks,0,headLen);
+        if(hp){const ab=hp.buffer.slice(hp.byteOffset,hp.byteOffset+hp.length);ab.fileStart=0;fed=headLen;try{file.appendBuffer(ab);}catch(e){fail(e);return;}}
+      }
+      feedTail();
       flush();
     },{once:true});
     video.src=objUrl;
   }
   return {
     isMse:true,
+    setTail(start,bytes){
+      if(dead||!bytes||!bytes.length)return;
+      const ab=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.length);
+      tailBlocks.push({start,ab,sent:false});
+      if(open)feedTail();
+    },
     setBuffer(c,g){
       if(dead)return;
       chunks=c;got=g;
@@ -494,6 +537,7 @@ function makeStreamMirror(video,{mime,isUserPaused,onSwap,onLoaded}={}){
   }
   function makeMseImpl(s){
     return {
+      setTail(start,bytes){s.setTail(start,bytes);},
       setBuffer(c,g){s.setBuffer(c,g);},
       ensure(){},          // MSE 是追加式播放，不需要换源，也不会有闪烁
       applyFull(blob,resume,cacheKey){
@@ -516,6 +560,7 @@ function makeStreamMirror(video,{mime,isUserPaused,onSwap,onLoaded}={}){
   impl=sink?makeMseImpl(sink):makeBlobImpl();
   return {
     get mse(){return !!sink;},
+    setTail(start,bytes){ if(impl.setTail)impl.setTail(start,bytes); },
     setBuffer(c,g){ lastC=c;lastG=g;impl.setBuffer(c,g); },
     ensure(force){ if(impl.ensure)impl.ensure(force); },
     applyFull(blob,resume,cacheKey){ impl.applyFull(blob,resume,cacheKey); },
@@ -1054,13 +1099,15 @@ function showEnvMissing(force){
     +'  mp4box='+((typeof MP4Box!=='undefined'&&MP4Box&&MP4Box.createFile)?'yes':'no')
     +'  上次管线='+(window.__pipe||'未播放')
     +'  moov到达='+(window.__moovAt?(Math.round(window.__moovAt/1024)+'KB'):'未解析')
-    +'\n\nCloudflare Pages 环境变量未生效，常见原因（按概率）：'
-    +'\n1. 变量名缺少 VITE_ 前缀（必须是 VITE_API_ID / VITE_API_HASH / VITE_PROXY_DOMAIN，少一个字母都不行）'
-    +'\n2. 只在 Production 作用域设置，却访问 Preview / *.pages.dev（反之亦然）——两个作用域都要加'
-    +'\n3. 设完变量没有重新构建：Deployments → 最新一次 → Retry / Redeploy'
-    +'\n4. 用的是“上传 zip”直传（静态），根本不跑 npm run build —— 必须连 Git 仓库或 wrangler 构建'
-    +'\n\n修正后重新部署，打开即自动登录，无需填任何信息。';
-  console.warn('[tg] 环境变量未注入\n'+detail);
+    +(cfg.api&&cfg.hash
+        ?'\n\n✓ 环境变量已正常注入，复制以上内容发给开发者即可。'
+        :'\n\nCloudflare Pages 环境变量未生效，常见原因（按概率）：'
+         +'\n1. 变量名缺少 VITE_ 前缀（必须是 VITE_API_ID / VITE_API_HASH / VITE_PROXY_DOMAIN，少一个字母都不行）'
+         +'\n2. 只在 Production 作用域设置，却访问 Preview / *.pages.dev（反之亦然）——两个作用域都要加'
+         +'\n3. 设完变量没有重新构建：Deployments → 最新一次 → Retry / Redeploy'
+         +'\n4. 用的是“上传 zip”直传（静态），根本不跑 npm run build —— 必须连 Git 仓库或 wrangler 构建'
+         +'\n\n修正后重新部署，打开即自动登录，无需填任何信息。');
+  if(!(cfg.api&&cfg.hash))console.warn('[tg] 环境变量未注入\n'+detail);
   let d=document.getElementById('__envMissing');
   if(!d){
     d=document.createElement('div');d.id='__envMissing';
@@ -1922,6 +1969,9 @@ async function playVideo(host,msg,entity){
       initialChunks:initial.length?initial:null,
       collectChunks:streamChunks,
       onProgress:(p)=>{loadP=p;if(lastFocusVideo===msg)setLoadProgress(p>0?p:bufferedRatio());},
+      onTailChunk:(start,bytes)=>{
+        if(lastFocusVideo===msg&&myGen===streamGen)mirror.setTail(start,bytes);
+      },
       onBuffer:(c,g)=>{
         if(lastFocusVideo!==msg||myGen!==streamGen)return;
         mirror.setBuffer(c,g);
@@ -2323,6 +2373,9 @@ function renderViewer(){
         viewerLoadP=p;
         setViewerBars(p>0?p:viewerBufferedRatio(),viewerPlayedRatio());
         if(p>0.01)el.viewerCap.textContent='';
+      },
+      onTailChunk:(start,bytes)=>{
+        if(myToken===viewerToken&&viewerMirror===mirror)mirror.setTail(start,bytes);
       },
       onBuffer:(c,g)=>{
         if(myToken!==viewerToken||viewerMirror!==mirror)return;
@@ -3107,6 +3160,9 @@ function nvLoad(idx,nd){
       // 切走后立即中止旧视频的下载，带宽全部让给新选中的视频
       isStale:()=>idx!==nvIndex||!nvNodes.has(idx),
       onProgress:(p)=>{nd.loadRatio=p;if(idx===nvIndex)updateNvLoaded(p);},
+      onTailChunk:(start,bytes)=>{
+        if(idx===nvIndex&&nd.mirror)nd.mirror.setTail(start,bytes);
+      },
       onBuffer:(c,g)=>{
         nd.bufChunks=c;nd.bufGot=g;       // 保存已下字节，切走再切回可直接续播
         if(idx!==nvIndex||!nd.mirror)return;
