@@ -328,6 +328,10 @@
   #nvMute.unmuted{background:rgba(47,208,106,.9);} /* 有声=绿色 */
   #nvMute .mute-slash{display:none;}
   #nvMute.muted .mute-slash{display:block;}
+  /* 全屏查看器静音按钮：默认隐藏斜杠（有声音），静音时显示斜杠+红底（与网盘按钮一致） */
+  #vvMute .mute-slash{display:none;}
+  #vvMute.muted .mute-slash{display:block;}
+  #vvMute.muted{background:rgba(229,81,62,.9);}
   #nvCount{color:#fff;font-size:15px;font-weight:600;background:rgba(0,0,0,.4);padding:8px 16px;border-radius:18px;font-variant-numeric:tabular-nums;}
   #nvBarCenter{display:flex;align-items:center;gap:8px;}
   #nvLoading{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#fff;font-size:14px;z-index:6;}
