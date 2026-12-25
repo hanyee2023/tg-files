@@ -22,9 +22,9 @@ function sDel(k){ try{ window.localStorage.removeItem(k); }catch(e){} try{ docum
 
 // ===== 配置 =====
 // 版本标记：F12 控制台看这行日志即可确认部署是否更新（应与最新发布说明一致）
-const BUILD='V1.2.14';
-const BUILD_TIME='2026.12.24.4';
-const BUILD_DETAIL='v2026.12.24.4 · 修复点视频“加载失败”：iterDownload 的 offset 必须传 big-integer（传 0 直接抛 offset.divide is not a function） · 其余同 V1.2.13';
+const BUILD='V1.2.15';
+const BUILD_TIME='2026.12.24.5';
+const BUILD_DETAIL='v2026.12.24.5 · 修复全屏静音按钮斜杠不随状态变化 · 版本诊断新增播放环境(MediaSource/ManagedMediaSource/上次管线) · 流式播放逻辑不变';
 console.log('[tg] build', BUILD, BUILD_DETAIL);
 // 诊断：确认流式播放能力（MSE + mp4box 是否成功加载），手机上也可在控制台核对
 try{ console.log('[tg] mse='+(typeof MediaSource!=='undefined')+' mp4box='+!!(MP4Box&&MP4Box.createFile)); }catch(e){}
@@ -394,7 +394,7 @@ function createMseSink(video,{isUserPaused,onLoaded,onFail}={}){
     try{ file.appendBuffer(ab); }catch(e){ fail(e); }
   }
   function boot(){
-    try{ ms=new MSClass();objUrl=URL.createObjectURL(ms);try{video.disableRemotePlayback=true;}catch(e){} }catch(e){ fail(e);return; }
+    try{ ms=new MSClass();objUrl=URL.createObjectURL(ms);try{video.disableRemotePlayback=true;}catch(e){};try{window.__pipe='MSE';}catch(e){} }catch(e){ fail(e);return; }
     ms.addEventListener('sourceopen',()=>{
       if(dead)return;
       open=true;
@@ -402,6 +402,7 @@ function createMseSink(video,{isUserPaused,onLoaded,onFail}={}){
       file.onError=(e)=>fail(e);
       file.onReady=(info)=>{
         if(dead)return;
+        try{window.__moovAt=window.__moovAt||got||fed||0;}catch(e){}
         try{
           const dur=info.timescale?info.duration/info.timescale:0;
           if(dur&&isFinite(dur)){try{ms.duration=dur;}catch(e){}}
@@ -447,6 +448,7 @@ function makeStreamMirror(video,{mime,isUserPaused,onSwap,onLoaded}={}){
   let lastC=null,lastG=0,impl=null,sink=null;
   // ---------- 回退实现：整段 Blob 换源（非 MP4 / 无 MSE / mp4box 失败时保底）----------
   function makeBlobImpl(){
+    try{window.__pipe='Blob';}catch(e){}
     let chunks=null,got=0,appliedGot=-1,url=null,keepFinal=false;
     const nearEnd=()=>{
       try{
@@ -1047,6 +1049,11 @@ function showEnvMissing(force){
   const cfg=window.__CFG||{};
   const detail='[构建] build='+BUILD
     +'\n[检测到] API_ID='+(cfg.api?'已注入 ✓':'缺失 ✗')+'  API_HASH='+(cfg.hash?'已注入 ✓':'缺失 ✗')+'  代理='+(PROXY_DOMAIN||'缺失 ✗')
+    +'\n[播放环境] UA='+(navigator.userAgent||'')
+    +'  MediaSource='+(typeof MediaSource!=='undefined')+'  ManagedMediaSource='+(typeof ManagedMediaSource!=='undefined')
+    +'  mp4box='+((typeof MP4Box!=='undefined'&&MP4Box&&MP4Box.createFile)?'yes':'no')
+    +'  上次管线='+(window.__pipe||'未播放')
+    +'  moov到达='+(window.__moovAt?(Math.round(window.__moovAt/1024)+'KB'):'未解析')
     +'\n\nCloudflare Pages 环境变量未生效，常见原因（按概率）：'
     +'\n1. 变量名缺少 VITE_ 前缀（必须是 VITE_API_ID / VITE_API_HASH / VITE_PROXY_DOMAIN，少一个字母都不行）'
     +'\n2. 只在 Production 作用域设置，却访问 Preview / *.pages.dev（反之亦然）——两个作用域都要加'
@@ -1060,7 +1067,7 @@ function showEnvMissing(force){
     d.style.cssText='position:fixed;left:0;right:0;top:0;background:#1b1b1f;color:#ffd479;font:12px/1.6 monospace;padding:14px;z-index:99999;max-height:70vh;overflow:auto;box-shadow:0 2px 12px rgba(0,0,0,.5);white-space:pre-wrap;';
     document.body.appendChild(d);
   }
-  d.innerHTML='<b>⚠ 缺少 Telegram API 配置（环境变量未注入）</b>\n'
+  d.innerHTML='<b>'+((cfg.api&&cfg.hash)?'ℹ 运行环境诊断（请复制发给开发者）':'⚠ 缺少 Telegram API 配置（环境变量未注入）')+'</b>\n'
     +detail.split('\n').map(l=>l.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))).join('\n')
     +'\n\n<button id="__envCopy" style="margin-top:10px;padding:5px 12px;background:#ffd479;color:#1b1b1f;border:0;border-radius:6px;">复制说明</button>'
     +'<button id="__envClose" style="margin-top:10px;margin-left:8px;padding:5px 12px;background:#333;color:#fff;border:0;border-radius:6px;">关闭</button>';
@@ -2390,7 +2397,10 @@ function closeViewer(){
       viewerUserPaused=true;v.pause();
     }
   };
-  if(muteBtn)muteBtn.onclick=(e)=>{e.stopPropagation();v.muted=!v.muted;muteBtn.classList.toggle('muted',v.muted);};
+  // 静音按钮：图标（斜杠）与 class 必须跟随真实静音状态（含代码里初始化的 muted=true）
+  const syncMute=()=>{if(!muteBtn)return;muteBtn.classList.toggle('muted',!!v.muted);muteBtn.title=v.muted?'取消静音':'静音';};
+  v.addEventListener('volumechange',syncMute);
+  if(muteBtn)muteBtn.onclick=(e)=>{e.stopPropagation();v.muted=!v.muted;syncMute();};
   if(fullBtn)fullBtn.onclick=(e)=>{
     e.stopPropagation();
     try{
