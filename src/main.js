@@ -22,9 +22,9 @@ function sDel(k){ try{ window.localStorage.removeItem(k); }catch(e){} try{ docum
 
 // ===== 配置 =====
 // 版本标记：F12 控制台看这行日志即可确认部署是否更新（应与最新发布说明一致）
-const BUILD='V1.2.16';
-const BUILD_TIME='2026.12.25.1';
-const BUILD_DETAIL='v2026.12.25.1 · 尾部 moov 预取 + 首分片提前(30帧)：非 faststart 视频不再等 100% 才播 · 修正静音图标 · 环境变量诊断文案';
+const BUILD='V1.2.17';
+const BUILD_TIME='2026.12.25.2';
+const BUILD_DETAIL='v2026.12.25.2 · 3 路并行分块下载提速(解决边载边播卡顿) · 修复增量同步把旧文件误判为新消息/误报角标 · 尾 moov 预取';
 console.log('[tg] build', BUILD, BUILD_DETAIL);
 // 诊断：确认流式播放能力（MSE + mp4box 是否成功加载），手机上也可在控制台核对
 try{ console.log('[tg] mse='+(typeof MediaSource!=='undefined')+' mp4box='+!!(MP4Box&&MP4Box.createFile)); }catch(e){}
@@ -314,20 +314,10 @@ async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onErr
         }
       })();
     }
-    // 注意：iterDownload 的 offset 必须是 big-integer 对象（内部调用 offset.divide()）；
-    // 传普通数字会直接抛 "offset.divide is not a function" → 每次点视频都报“加载失败”。
-    // 不需要 offset 时不传该参数，让 gramJS 用自带的 BigInteger.zero 默认值。
-    const iter=client.iterDownload({file:msg.media,requestSize:262144,msgData:[entity,msg.id],offset:useOffset?bigInt(startAt):undefined});
-    for await(const chunk of iter){
-      if(isStale()){stale=true;try{await iter.close();}catch(e){}break;}
-      let added=null;
-      if(skipBytes>0){
-        if(chunk.length<=skipBytes){skipBytes-=chunk.length;continue;}
-        added=chunk.subarray(skipBytes);skipBytes=0;
-        chunks.push(added);got+=added.length;
-      }else{
-        added=chunk;chunks.push(added);got+=added.length;
-      }
+    // 统一「连续前缀推进」：播放器要求 chunks 始终是从 0 开始的连续文件字节
+    const onChunk=(added)=>{
+      if(!added||!added.length)return;
+      chunks.push(added);got+=added.length;
       if(collectChunks)collectChunks.push(added);
       if(onProgress)onProgress(total?got/total:0,got);
       if(onBuffer)onBuffer(chunks,got);   // 仅传递引用，消费端按需（缓冲将尽）才构造 Blob
@@ -336,7 +326,53 @@ async function streamVideo(msg,entity,{isStale,onProgress,onPartial,onFull,onErr
         nextSwap=got+bumpSwap();
         if(onPartial)onPartial(new Blob(chunks,{type:mime}),got);
       }
+    };
+    // 多路并行下载提速：单条 upload.getFile 连接受 Telegram/代理限速，播放速度容易超过下载速度而卡顿。
+    // 用 3 条独立 iterDownload 以 stride=3*512KB 交错取块（互不重叠），按文件偏移归并成连续前缀，
+    // 吞吐约提升 2~3 倍；仅对 MSE 播放且无续传偏移的大文件启用，其它路径保持单路。
+    const CHUNK=512*1024;
+    const lanes=(onTailChunk&&total>CHUNK*4&&skip===0)?3:1;
+    if(lanes===1){
+      // 注意：iterDownload 的 offset 必须是 big-integer 对象（内部调用 offset.divide()）；
+      // 传普通数字会直接抛 "offset.divide is not a function"。
+      // 不需要 offset 时不传该参数，让 gramJS 用自带的 BigInteger.zero 默认值。
+      const iter=client.iterDownload({file:msg.media,requestSize:262144,msgData:[entity,msg.id],offset:useOffset?bigInt(startAt):undefined});
+      for await(const chunk of iter){
+        if(isStale()){stale=true;try{await iter.close();}catch(e){}break;}
+        let added=null;
+        if(skipBytes>0){
+          if(chunk.length<=skipBytes){skipBytes-=chunk.length;continue;}
+          added=chunk.subarray(skipBytes);skipBytes=0;
+        }else added=chunk;
+        onChunk(added);
+      }
+    }else{
+      const stride=lanes*CHUNK,parts=new Map();
+      const mergePart=(off,bytes)=>{
+        if(!bytes||!bytes.length)return;
+        parts.set(off,bytes);
+        // 只有连续前缀真的推进时才交给播放器，保证 chunks 不出现空洞
+        while(parts.has(got)){const b=parts.get(got);parts.delete(got);onChunk(b);}
+      };
+      const jobs=[];
+      for(let lane=0;lane<lanes;lane++){
+        const off0=lane*CHUNK;
+        jobs.push((async()=>{
+          if(isStale())return;
+          const it=client.iterDownload({file:msg.media,requestSize:CHUNK,chunkSize:CHUNK,stride,msgData:[entity,msg.id],offset:bigInt(off0)});
+          let pos=off0;
+          for await(const ch of it){
+            if(isStale()){stale=true;try{await it.close();}catch(e){}return;}
+            mergePart(pos,ch);
+            pos+=stride;
+            if(pos>=total)break;   // 不向文件末尾之外发请求，避免 FILE_OFFSET_OUT_OF_RANGE
+          }
+          try{await it.close();}catch(e){}
+        })());
+      }
+      await Promise.all(jobs);
     }
+    if(stale||isStale())return;
     if(stale)return;
     const full=new Blob(chunks,{type:mime});
     // 缓存完整 blob 的 URL：完整 blob 支持任意 seek（拖动进度条跳转依赖它）
@@ -1412,7 +1448,11 @@ async function syncChatDelta(snap,myNav){
       await loadMessages(myNav);return;
     }
     const existing=new Set(currentMediaList.map(m=>m.id));
-    const fresh=msgs.filter(m=>m&&!existing.has(m.id)).reverse();   // 最新→最旧 转为 旧→新
+    // 关键：只把 id 大于快照末条消息的算作「新消息」。
+    // 旧实现仅按 existing 差集判断，快照期间渲染失败/未加载的旧文件会被当成新消息
+    // 追加到列表末尾并计入未读角标（表现为「上滑发现更新的是之前的文件」）。
+    const latestKnown=snap.latestId||0;
+    const fresh=msgs.filter(m=>m&&m.id>latestKnown&&!existing.has(m.id)).reverse();   // 最新→最旧 转为 旧→新
     if(fresh.length){
       for(const m of fresh){
         if(!alive())return;
@@ -2917,6 +2957,9 @@ async function onNewMessage(event){
   const msg=event.message;if(!msg||!msg.message&&!msg.media)return;
   const inThisChat=currentEntity&&msg.chat&&msg.chat.id===currentEntity.id;
   if(inThisChat){
+    // 重复推送或服务端补齐的旧消息：id 不大于本地最新消息时直接忽略，避免重复渲染与误报角标
+    const maxKnown=currentMediaList.length?currentMediaList[currentMediaList.length-1].id:0;
+    if(msg.id<=maxKnown)return;
     const wasBottom=isAtBottom();const myNav=chatNavToken;
     await appendMessage(msg,false);flushAlbum(false);
     if(myNav!==chatNavToken||!currentEntity||currentEntity.id!==msg.chat.id)return;   // 渲染期间已切走
